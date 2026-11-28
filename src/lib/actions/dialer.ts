@@ -205,6 +205,24 @@ export async function archiveListAction(listId: string) {
   });
 }
 
+/** Hand a list to a team member (or take it back with null). Admins/ops only. */
+export async function assignListAction(listId: string, userId: string | null) {
+  return safe(async () => {
+    const profile = await me();
+    if (profile.role !== "admin" && profile.role !== "ops") throw new Error("Only admins can assign lead lists");
+    const sb = await createClient();
+    if (userId) {
+      const { data: u } = await sb.from("profiles").select("id").eq("id", userId).eq("is_active", true).maybeSingle();
+      if (!u) throw new Error("That team member isn't active");
+    }
+    const { error, count } = await sb.from("lead_lists").update({ assigned_to: userId }, { count: "exact" }).eq("id", listId);
+    if (error) throw new Error(error.message);
+    if (!count) throw new Error("List not found");
+    revalidatePath("/dialer");
+    return null;
+  });
+}
+
 /** Put called/skipped leads back in the queue. */
 export async function resetListAction(listId: string) {
   return safe(async () => {

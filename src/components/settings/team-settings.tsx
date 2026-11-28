@@ -14,7 +14,7 @@ import { PageTitle, Section } from "./section";
 
 const ROLES: { id: UserRole; label: string }[] = [
   { id: "admin", label: "Admin" },
-  { id: "sales_rep", label: "Sales rep" },
+  { id: "sales_rep", label: "Sales rep / setter" },
   { id: "ops", label: "Ops / Fulfillment" },
 ];
 

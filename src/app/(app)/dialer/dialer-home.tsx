@@ -13,7 +13,9 @@ import { Dialog } from "@/components/ui/dialog";
 import { Time } from "@/components/ui/time";
 import { createClient } from "@/lib/supabase/client";
 import { phoneLinesAction } from "@/lib/actions/comms";
-import { archiveListAction, renameListAction, resetListAction, startSessionAction } from "@/lib/actions/dialer";
+import { archiveListAction, assignListAction, renameListAction, resetListAction, startSessionAction } from "@/lib/actions/dialer";
+import { useProfile } from "@/components/shell/profile-context";
+import { loadUsers, type UserOption } from "@/components/records/pickers";
 import { dispositionLabel } from "@/lib/dispositions";
 import { cn, contactLabel, fmtPhone, lineLabel } from "@/lib/utils";
 import type { LeadList, VoicemailDrop } from "@/lib/types";
@@ -42,6 +44,19 @@ export function DialerHome() {
   const { folders, reload: reloadFolders } = useFolders();
   const lineHealth = useCallerIdHealth();
   const healthOf = (l: string) => lineHealth.find((h) => h.line === l)?.score;
+  const profile = useProfile();
+  const staff = profile.role === "admin" || profile.role === "ops";
+  const [team, setTeam] = useState<UserOption[]>([]);
+  useEffect(() => { if (staff) loadUsers().then(setTeam); }, [staff]);
+  const nameOf = (id: string | null) => { if (!id) return null; const u = team.find((t) => t.id === id); return u ? u.full_name || u.email : null; };
+  /** Only admins and the person who made a list can rename or archive it; a setter just dials what's assigned. */
+  const canEdit = (l: ListRow) => staff || l.created_by === profile.id;
+  const assign = async (l: ListRow, userId: string | null) => {
+    setLists((ls) => ls.map((x) => (x.id === l.id ? { ...x, assigned_to: userId } : x)));
+    const r = await assignListAction(l.id, userId);
+    if (!r.ok) { toast.error(r.error); load(); return; }
+    toast.success(userId ? `Assigned to ${nameOf(userId) ?? "team member"}` : "Unassigned");
+  };
 
   // Session setup
   const [listId, setListId] = useState("");
@@ -150,7 +165,7 @@ export function DialerHome() {
       <PageBody className="p-4">
         {tab === "settings" ? <DialerSettingsPanel voicemails={voicemails} /> : (
         <div className="space-y-4">
-        <ListPicker lists={lists} loading={loading} selectedId={listId} onSelect={setListId} onImport={() => setImportOpen(true)} onRename={setRenaming} />
+        <ListPicker lists={lists} loading={loading} selectedId={listId} onSelect={setListId} onImport={() => setImportOpen(true)} onRename={setRenaming} canEdit={canEdit} assigneeName={nameOf} />
         <div className="grid gap-4 lg:grid-cols-[360px_1fr]">
           <div className="space-y-4">
             <Card title="Start a dialing session">
@@ -194,12 +209,12 @@ export function DialerHome() {
 
           <Card title="Lead lists" padded={false}>
             {loading ? <div className="flex justify-center py-10"><Spinner /></div>
-              : !lists.length ? <EmptyState icon={Users} title="No lead lists yet" description="Import a CSV of leads or build a list from people already in the CRM."
+              : !lists.length ? <EmptyState icon={Users} title="No lead lists yet" description={staff ? "Import a CSV of leads or build a list from people already in the CRM." : "Lists your admin assigns to you show up here. You can also import your own CSV."}
                   action={<Button variant="primary" icon={FileUp} onClick={() => setImportOpen(true)}>Import CSV</Button>} />
               : (
                 <table className="w-full text-[13px]">
                   <thead className="text-left text-xs text-fg-3">
-                    <tr className="border-b border-border-light"><th className="px-3 py-2 font-medium">List</th><th className="px-3 py-2 font-medium">Leads</th><th className="px-3 py-2 font-medium">To call</th><th className="px-3 py-2 font-medium">Called</th><th className="px-3 py-2 font-medium">Created</th><th /></tr>
+                    <tr className="border-b border-border-light"><th className="px-3 py-2 font-medium">List</th><th className="px-3 py-2 font-medium">Leads</th><th className="px-3 py-2 font-medium">To call</th><th className="px-3 py-2 font-medium">Called</th>{staff && <th className="px-3 py-2 font-medium">Assigned to</th>}<th className="px-3 py-2 font-medium">Created</th><th /></tr>
                   </thead>
                   <tbody>
                     {lists.map((l) => (
@@ -211,14 +226,22 @@ export function DialerHome() {
                         <td className="px-3 py-2 tabular-nums">{l.total}</td>
                         <td className="px-3 py-2 tabular-nums">{l.pending}{l.waiting ? <span className="text-fg-4"> · {l.waiting} waiting</span> : null}</td>
                         <td className="px-3 py-2 tabular-nums">{l.called}{l.skipped ? <span className="text-fg-4"> · {l.skipped} skipped</span> : null}</td>
+                        {staff && (
+                          <td className="px-3 py-2">
+                            <Select aria-label={`Assign ${l.name}`} value={l.assigned_to ?? ""} onChange={(e) => assign(l, e.target.value || null)} className="h-7 w-36 text-xs">
+                              <option value="">Nobody</option>
+                              {team.map((u) => <option key={u.id} value={u.id}>{u.full_name || u.email}{u.id === profile.id ? " (you)" : ""}</option>)}
+                            </Select>
+                          </td>
+                        )}
                         <td className="px-3 py-2 text-fg-3"><Time value={l.created_at} format="date" /></td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
                           <Button size="xs" variant="ghost" icon={Play} disabled={!l.pending} onClick={() => { setListId(l.id); start({ listId: l.id }); }}>Dial</Button>
-                          <Button size="xs" variant="ghost" icon={Pencil} title="Rename list" onClick={() => setRenaming(l)} />
+                          {canEdit(l) && <Button size="xs" variant="ghost" icon={Pencil} title="Rename list" onClick={() => setRenaming(l)} />}
                           <Button size="xs" variant="ghost" icon={RotateCcw} title="Put every lead back in the queue"
                             onClick={async () => { const r = await resetListAction(l.id); if (!r.ok) return toast.error(r.error); toast.success("List reset"); load(); }}>Reset</Button>
-                          <Button size="xs" variant="ghost" icon={Archive} title="Archive list"
-                            onClick={async () => { const r = await archiveListAction(l.id); if (!r.ok) return toast.error(r.error); toast.success("List archived"); load(); }} />
+                          {canEdit(l) && <Button size="xs" variant="ghost" icon={Archive} title="Archive list"
+                            onClick={async () => { const r = await archiveListAction(l.id); if (!r.ok) return toast.error(r.error); toast.success("List archived"); load(); }} />}
                         </td>
                       </tr>
                     ))}
@@ -250,7 +273,10 @@ const SOURCE: Record<string, { label: string; color: "blue" | "gray" | "orange" 
 };
 
 /** Card picker for which lead list to dial. */
-function ListPicker({ lists, loading, selectedId, onSelect, onImport, onRename }: { lists: ListRow[]; loading: boolean; selectedId: string; onSelect: (id: string) => void; onImport: () => void; onRename: (l: ListRow) => void }) {
+function ListPicker({ lists, loading, selectedId, onSelect, onImport, onRename, canEdit, assigneeName }: {
+  lists: ListRow[]; loading: boolean; selectedId: string; onSelect: (id: string) => void; onImport: () => void; onRename: (l: ListRow) => void;
+  canEdit: (l: ListRow) => boolean; assigneeName: (id: string | null) => string | null;
+}) {
   const [q, setQ] = useState("");
   const [all, setAll] = useState(false);
   const shown = useMemo(() => {
@@ -273,8 +299,8 @@ function ListPicker({ lists, loading, selectedId, onSelect, onImport, onRename }
                 active ? "border-accent bg-accent/5 ring-1 ring-accent" : "border-border hover:border-fg-4 hover:bg-hover")}>
               <div className="flex items-start gap-2">
                 <span className="min-w-0 flex-1 truncate text-[13px] font-semibold" title={l.name}>{l.name}</span>
-                <button type="button" title="Rename list" aria-label={`Rename ${l.name}`} onClick={(e) => { e.stopPropagation(); onRename(l); }}
-                  className="rounded-sm p-0.5 text-fg-4 opacity-0 hover:text-fg group-hover:opacity-100 focus:opacity-100 cursor-pointer"><Pencil className="size-3.5" /></button>
+                {canEdit(l) && <button type="button" title="Rename list" aria-label={`Rename ${l.name}`} onClick={(e) => { e.stopPropagation(); onRename(l); }}
+                  className="rounded-sm p-0.5 text-fg-4 opacity-0 hover:text-fg group-hover:opacity-100 focus:opacity-100 cursor-pointer"><Pencil className="size-3.5" /></button>}
                 <Tag color={src.color}>{src.label}</Tag>
               </div>
               <div className="mt-2 flex items-baseline gap-1">
@@ -286,7 +312,7 @@ function ListPicker({ lists, loading, selectedId, onSelect, onImport, onRename }
                 <div className="h-full rounded-full bg-accent" style={{ width: `${done}%` }} />
               </div>
               <div className="mt-1.5 flex items-center text-[11px] text-fg-4">
-                <span>{done}% done{l.waiting ? ` · ${l.waiting} waiting` : ""}</span>
+                <span>{done}% done{l.waiting ? ` · ${l.waiting} waiting` : ""}{assigneeName(l.assigned_to) ? ` · ${assigneeName(l.assigned_to)}` : ""}</span>
                 <span className="ml-auto"><Time value={l.created_at} format="date" /></span>
               </div>
             </div>

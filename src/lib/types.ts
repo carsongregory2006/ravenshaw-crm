@@ -392,6 +392,8 @@ export interface LeadList {
   name: string;
   source: string;
   created_by: string | null;
+  /** Team member (e.g. a setter) this list is handed to. They can see and dial it. */
+  assigned_to: string | null;
   created_at: string;
   archived_at: string | null;
 }
