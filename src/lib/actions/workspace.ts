@@ -80,7 +80,7 @@ export async function saveDailyRemindersAction(input: { enabled: boolean; email:
 
 // ───────────── Projects ─────────────
 
-export async function createProjectAction(input: { name: string; description?: string; status?: string; due_date?: string | null }) {
+export async function createProjectAction(input: { name: string; description?: string; status?: string; due_date?: string | null; client_id?: string | null }) {
   return safe(async () => {
     const p = await staff();
     const data = await createProject(await createClient(), { ...input, created_by: p.id });
@@ -89,7 +89,7 @@ export async function createProjectAction(input: { name: string; description?: s
   });
 }
 
-export async function updateProjectAction(id: string, patch: { name?: string; description?: string | null; status?: string; due_date?: string | null }) {
+export async function updateProjectAction(id: string, patch: { name?: string; description?: string | null; status?: string; due_date?: string | null; client_id?: string | null }) {
   return safe(async () => {
     await staff();
     await updateProject(await createClient(), id, patch);

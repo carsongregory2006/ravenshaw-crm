@@ -7,10 +7,22 @@ export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
 export type TaskStatus = (typeof TASK_STATUSES)[number];
 
 const clean = (s: unknown, max = 500) => (typeof s === "string" ? s.trim().slice(0, max) : "");
+const uuid = (s: unknown) => (typeof s === "string" && /^[0-9a-f-]{36}$/i.test(s) ? s : null);
+const CLIENT_JOIN = "client:clients(id, contact:contacts(first_name, last_name, email), company:companies(name))";
+
+type ClientJoin = { id: string; contact: { first_name: string | null; last_name: string | null; email: string | null } | null; company: { name: string } | null } | null;
+/** "Acme Dental" (company) or "Jane Doe" (person) for a project's client. */
+export function clientName(c: ClientJoin) {
+  if (!c) return null;
+  if (c.company?.name) return c.company.name;
+  const n = [c.contact?.first_name, c.contact?.last_name].filter(Boolean).join(" ");
+  return n || c.contact?.email || "Client";
+}
+
 const day = (s: unknown) => (typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null);
 
 export async function listProjects(db: SupabaseClient, opts: { status?: string } = {}) {
-  let q = db.from("projects").select("id, name, description, status, due_date, position, created_at, updated_at").order("position").order("created_at", { ascending: false });
+  let q = db.from("projects").select(`id, name, description, status, due_date, position, created_at, updated_at, client_id, ${CLIENT_JOIN}`).order("position").order("created_at", { ascending: false });
   if (opts.status) q = q.eq("status", opts.status);
   const { data: projects, error } = await q;
   if (error) throw new Error(error.message);
@@ -24,7 +36,9 @@ export async function listProjects(db: SupabaseClient, opts: { status?: string }
       counts.set(t.project_id, c);
     }
   }
-  return (projects ?? []).map((p) => ({ ...p, tasks: counts.get(p.id) ?? { todo: 0, doing: 0, done: 0 } }));
+  return (projects ?? []).map(({ client, ...p }) => ({
+    ...p, client_name: clientName(client as unknown as ClientJoin), tasks: counts.get(p.id) ?? { todo: 0, doing: 0, done: 0 },
+  }));
 }
 
 export async function getProject(db: SupabaseClient, id: string) {
@@ -36,21 +50,22 @@ export async function getProject(db: SupabaseClient, id: string) {
   return { project, tasks: tasks ?? [] };
 }
 
-export async function createProject(db: SupabaseClient, input: { name: string; description?: string | null; status?: string; due_date?: string | null; created_by?: string | null }) {
+export async function createProject(db: SupabaseClient, input: { name: string; description?: string | null; status?: string; due_date?: string | null; client_id?: string | null; created_by?: string | null }) {
   const name = clean(input.name, 120);
   if (!name) throw new Error("Give the project a name");
   const status = PROJECT_STATUSES.includes(input.status as ProjectStatus) ? input.status : "building";
-  const { data, error } = await db.from("projects").insert({ name, description: clean(input.description, 4000) || null, status, due_date: day(input.due_date), created_by: input.created_by ?? null }).select("*").single();
+  const { data, error } = await db.from("projects").insert({ name, description: clean(input.description, 4000) || null, status, due_date: day(input.due_date), client_id: uuid(input.client_id), created_by: input.created_by ?? null }).select("*").single();
   if (error) throw new Error(error.message);
   return data;
 }
 
-export async function updateProject(db: SupabaseClient, id: string, patch: { name?: string; description?: string | null; status?: string; due_date?: string | null }) {
+export async function updateProject(db: SupabaseClient, id: string, patch: { name?: string; description?: string | null; status?: string; due_date?: string | null; client_id?: string | null }) {
   const row: Record<string, unknown> = { updated_at: new Date().toISOString() };
   if (patch.name !== undefined) { const n = clean(patch.name, 120); if (!n) throw new Error("Name can't be empty"); row.name = n; }
   if (patch.description !== undefined) row.description = clean(patch.description, 4000) || null;
   if (patch.status !== undefined) { if (!PROJECT_STATUSES.includes(patch.status as ProjectStatus)) throw new Error(`Status must be one of ${PROJECT_STATUSES.join(", ")}`); row.status = patch.status; }
   if (patch.due_date !== undefined) row.due_date = day(patch.due_date);
+  if (patch.client_id !== undefined) row.client_id = uuid(patch.client_id);
   const { data, error } = await db.from("projects").update(row).eq("id", id).select("*").maybeSingle();
   if (error) throw new Error(error.message);
   if (!data) throw new Error("Project not found");

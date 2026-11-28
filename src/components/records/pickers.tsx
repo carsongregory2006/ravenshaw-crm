@@ -146,6 +146,35 @@ export function CompanyPicker({ value, valueLabel, onChange, placeholder = "Sele
     onChange={(o) => { setLabel(o?.label ?? null); onChange(o?.id ?? null, o); }} />;
 }
 
+type ClientRow = { id: string; status: string; contact: { first_name: string | null; last_name: string | null; email: string | null; phone: string | null } | null; company: { name: string } | null };
+const clientOption = (c: ClientRow) => {
+  const person = c.contact ? contactLabel(c.contact) : null;
+  return { id: c.id, label: c.company?.name || person || "Client", sub: c.company?.name ? person : c.status };
+};
+const CLIENT_SELECT = "id, status, contact:contacts(first_name, last_name, email, phone), company:companies(name)";
+
+/** Pick one of your clients (shown by company name, or the person's name when there's no company). */
+export function ClientPicker({ value, valueLabel, onChange, placeholder = "Select client", className }: {
+  value: string | null | undefined; valueLabel?: string | null; onChange: (id: string | null, opt: PickerOption | null) => void; placeholder?: string; className?: string;
+}) {
+  const [label, setLabel] = React.useState<string | null>(valueLabel ?? null);
+  React.useEffect(() => {
+    if (!value) { setLabel(null); return; }
+    if (valueLabel) { setLabel(valueLabel); return; }
+    createClient().from("clients").select(CLIENT_SELECT).eq("id", value).single()
+      .then(({ data }) => data && setLabel(clientOption(data as unknown as ClientRow).label));
+  }, [value, valueLabel]);
+  const load = React.useCallback(async (q: string) => {
+    const { data } = await createClient().from("clients").select(CLIENT_SELECT).order("created_at", { ascending: false }).limit(200);
+    const n = q.trim().toLowerCase();
+    return ((data ?? []) as unknown as ClientRow[]).map(clientOption)
+      .filter((o) => !n || o.label.toLowerCase().includes(n) || (o.sub ?? "").toLowerCase().includes(n))
+      .slice(0, 20);
+  }, []);
+  return <SearchSelect value={value} valueLabel={label} load={load} placeholder={placeholder} className={className} square
+    onChange={(o) => { setLabel(o?.label ?? null); onChange(o?.id ?? null, o); }} />;
+}
+
 export interface UserOption { id: string; full_name: string | null; email: string; avatar_url?: string | null; role?: string }
 
 let usersCache: Promise<UserOption[]> | null = null;

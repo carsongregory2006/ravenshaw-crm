@@ -2,7 +2,8 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { ArrowLeft, ChevronLeft, ChevronRight, FolderKanban, Plus, Trash2 } from "lucide-react";
+import Link from "next/link";
+import { ArrowLeft, Briefcase, ChevronLeft, ChevronRight, FolderKanban, Plus, Trash2 } from "lucide-react";
 import { Page, PageBody, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
 import { Card, EmptyState, Spinner } from "@/components/ui/misc";
@@ -10,12 +11,13 @@ import { Field, Input, Select, Textarea } from "@/components/ui/input";
 import { Tag } from "@/components/ui/badge";
 import { Dialog } from "@/components/ui/dialog";
 import { createClient } from "@/lib/supabase/client";
+import { ClientPicker } from "@/components/records/pickers";
 import {
   addProjectTaskAction, createProjectAction, deleteProjectAction, deleteProjectTaskAction, updateProjectAction, updateProjectTaskAction,
 } from "@/lib/actions/workspace";
 import { cn } from "@/lib/utils";
 
-type ProjectRow = { id: string; name: string; description: string | null; status: string; due_date: string | null; updated_at: string; tasks: { todo: number; doing: number; done: number } };
+type ProjectRow = { id: string; name: string; description: string | null; status: string; due_date: string | null; updated_at: string; client_id: string | null; client_name: string | null; tasks: { todo: number; doing: number; done: number } };
 type Task = { id: string; project_id: string; title: string; notes: string | null; status: "todo" | "doing" | "done"; due_date: string | null; position: number };
 
 const STATUS: Record<string, { label: string; color: "gray" | "purple" | "green" | "orange" }> = {
@@ -55,6 +57,7 @@ export function ProjectsView({ projects, openId }: { projects: ProjectRow[]; ope
                     <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">{p.name}</span>
                     <Tag color={s.color}>{s.label}</Tag>
                   </div>
+                  {p.client_name && <p className="mt-0.5 flex items-center gap-1 text-xs text-fg-2"><Briefcase className="size-3 text-fg-3" />{p.client_name}</p>}
                   {p.description && <p className="mt-1 line-clamp-2 text-[13px] text-fg-3">{p.description}</p>}
                   <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-bg-2"><div className="h-full rounded-full bg-accent" style={{ width: `${pct}%` }} /></div>
                   <div className="mt-1.5 flex text-[11px] text-fg-4">
@@ -77,14 +80,16 @@ function ProjectDialog({ open, onClose, onSaved, project }: { open: boolean; onC
   const [description, setDescription] = React.useState("");
   const [status, setStatus] = React.useState("building");
   const [due, setDue] = React.useState("");
+  const [clientId, setClientId] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
   React.useEffect(() => {
     if (!open) return;
     setName(project?.name ?? ""); setDescription(project?.description ?? ""); setStatus(project?.status ?? "building"); setDue(project?.due_date ?? "");
+    setClientId(project?.client_id ?? null);
   }, [open, project]);
   const save = async () => {
     setBusy(true);
-    const input = { name, description, status, due_date: due || null };
+    const input = { name, description, status, due_date: due || null, client_id: clientId };
     const r = project ? await updateProjectAction(project.id, input).then((x) => (x.ok ? { ok: true as const, data: { id: project.id } } : x)) : await createProjectAction(input);
     setBusy(false);
     if (!r.ok) return toast.error(r.error);
@@ -95,6 +100,9 @@ function ProjectDialog({ open, onClose, onSaved, project }: { open: boolean; onC
       footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" loading={busy} disabled={!name.trim()} onClick={save}>{project ? "Save" : "Create"}</Button></>}>
       <div className="space-y-3">
         <Field label="Name"><Input autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Ravenshaw CRM, AI receptionist, Landing page" /></Field>
+        <Field label="Client" hint="Leave empty for internal projects.">
+          <ClientPicker value={clientId} valueLabel={project?.client_id === clientId ? project?.client_name : undefined} onChange={(id) => setClientId(id)} placeholder="Select a client" />
+        </Field>
         <Field label="What is it?"><Textarea rows={3} value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
         <div className="grid grid-cols-2 gap-2">
           <Field label="Status"><Select value={status} onChange={(e) => setStatus(e.target.value)}>{Object.entries(STATUS).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}</Select></Field>
@@ -145,6 +153,11 @@ function ProjectBoard({ project, onBack, onChanged }: { project: ProjectRow; onB
           }} />
         </>} />
       <PageBody>
+        {project.client_id && (
+          <Link href={`/clients/${project.client_id}`} className="mb-2 inline-flex items-center gap-1 text-[13px] text-accent hover:underline">
+            <Briefcase className="size-3.5" />{project.client_name ?? "Client"}
+          </Link>
+        )}
         {project.description && <p className="mb-3 max-w-3xl whitespace-pre-wrap text-[13px] text-fg-2">{project.description}</p>}
         {!tasks ? <div className="flex justify-center py-10"><Spinner /></div> : (
           <div className="grid gap-3 md:grid-cols-3">
