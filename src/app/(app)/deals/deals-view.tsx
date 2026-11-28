@@ -144,7 +144,7 @@ export function DealsView({ deals: initial, stages, users, openNew, initialView 
         </DndContext>
       )}
 
-      <NewDealDialog open={newOpen} onOpenChange={setNewOpen} stages={stages} defaults={{ stage_id: newStage }} />
+      <NewDealDialog open={newOpen} onOpenChange={setNewOpen} stages={stages} defaults={{ stage_id: newStage }} stayOnPage />
       <PromptDialog open={!!lostPending} onOpenChange={(o) => !o && setLostPending(null)} title="Mark deal as lost" label="Lost reason"
         placeholder="Price, timing, went with competitor, no response…" confirmLabel="Mark lost"
         onSubmit={async (reason) => { if (lostPending) await doMove(lostPending.dealId, lostPending.stageId, reason || "Not specified"); setLostPending(null); }} />

@@ -14,6 +14,7 @@ import {
 } from "@/lib/actions/billing";
 import { InvoiceTable, CreateInvoiceDialog, ScheduleList, KIND_LABEL } from "./invoice-ui";
 import type { Contract } from "@/lib/types";
+import { CONTRACTS_ON_HOLD } from "@/lib/features";
 
 const STEPS: { key: keyof Contract; label: string }[] = [
   { key: "sent_at", label: "Sent" },
@@ -99,10 +100,20 @@ export function DealBillingPanel({ dealId }: { dealId: string }) {
                   Mark as signed
                 </Button>
               )}
-              {canSendNew && <Button size="sm" variant="primary" icon={Send} onClick={() => setConfirmSend(true)}>Send new contract</Button>}
+              {canSendNew && !CONTRACTS_ON_HOLD && <Button size="sm" variant="primary" icon={Send} onClick={() => setConfirmSend(true)}>Send new contract</Button>}
             </div>
             {isWon && data.clientId && (
               <Link href={`/clients/${data.clientId}`} className="inline-flex items-center gap-1 text-[13px] text-accent hover:underline"><Trophy className="size-3.5" /> View client account →</Link>
+            )}
+          </div>
+        ) : CONTRACTS_ON_HOLD ? (
+          <div className="flex flex-col items-start gap-2">
+            <p className="text-[13px] text-fg-3"><Tag color="gray">On hold</Tag> Sending contracts from the CRM is paused. When the client signs, mark the deal as won — the client is created and the first invoice goes out.</p>
+            {data.isAdmin && (
+              <Button icon={Trophy} loading={busy === "won"}
+                onClick={() => confirm("Mark this deal as won? The client will be created and the first invoice sent.") && act("won", () => markDealWonWithoutContract(dealId), "Deal won — client created")}>
+                Mark as won
+              </Button>
             )}
           </div>
         ) : (

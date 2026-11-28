@@ -9,6 +9,7 @@ import { CompanyPicker, ContactPicker, UserPicker } from "./pickers";
 import { CONTACT_STATUSES } from "./inline-fields";
 import { createContact, createDeal, createCompany } from "@/lib/actions/crm";
 import { useIsStaff, useProfile } from "@/components/shell/profile-context";
+import { money } from "@/lib/utils";
 import type { ContactStatus, PipelineStage } from "@/lib/types";
 
 export function NewContactDialog({ open, onOpenChange, defaults }: { open: boolean; onOpenChange: (o: boolean) => void; defaults?: { company_id?: string } }) {
@@ -53,16 +54,18 @@ export function NewContactDialog({ open, onOpenChange, defaults }: { open: boole
   );
 }
 
-export function NewDealDialog({ open, onOpenChange, stages, defaults }: {
+export function NewDealDialog({ open, onOpenChange, stages, defaults, stayOnPage }: {
   open: boolean; onOpenChange: (o: boolean) => void; stages: PipelineStage[];
   defaults?: { contact_id?: string | null; contact_label?: string | null; company_id?: string | null; stage_id?: string; name?: string };
+  /** Keep the user where they are (e.g. the pipeline board) instead of opening the new deal. */
+  stayOnPage?: boolean;
 }) {
   const router = useRouter();
   const profile = useProfile();
   const init = () => ({
     name: defaults?.name ?? "", contact_id: defaults?.contact_id ?? null, company_id: defaults?.company_id ?? null,
     owner_id: profile.id as string | null, stage_id: defaults?.stage_id ?? stages.find((s) => !s.is_won && !s.is_lost)?.id ?? stages[0]?.id,
-    expected_close_date: "", term_months: "12", source: "", notes: "",
+    expected_close_date: "", term_months: "12", source: "", notes: "", setup_fee: "", monthly_value: "",
   });
   const [f, setF] = React.useState(init);
   const [saving, setSaving] = React.useState(false);
@@ -74,19 +77,29 @@ export function NewDealDialog({ open, onOpenChange, stages, defaults }: {
     const r = await createDeal({
       name: f.name, contact_id: f.contact_id, company_id: f.company_id, owner_id: f.owner_id, stage_id: f.stage_id,
       expected_close_date: f.expected_close_date || null, term_months: Number(f.term_months) || 12, source: f.source || null, notes: f.notes || null,
+      setup_fee: Number(f.setup_fee) || null, monthly_value: Number(f.monthly_value) || null,
     });
     setSaving(false);
     if (!r.ok) return toast.error(r.error);
     toast.success(`Deal ${r.data.deal_number} created`);
     onOpenChange(false);
-    router.push(`/deals/${r.data.id}`);
+    if (stayOnPage) router.refresh(); else router.push(`/deals/${r.data.id}`);
   };
+  const setup = Number(f.setup_fee) || 0, monthly = Number(f.monthly_value) || 0, term = Number(f.term_months) || 12;
+  const tcv = setup + monthly * term;
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} title="New deal" description="A deal number is assigned automatically. Add line items on the deal page."
+    <Dialog open={open} onOpenChange={onOpenChange} title="New deal" description="A deal number is assigned automatically. You can break the value into line items on the deal page later."
       footer={<><Button onClick={() => onOpenChange(false)}>Cancel</Button><Button variant="primary" type="submit" form="new-deal" loading={saving}>Create deal</Button></>}>
       <form id="new-deal" onSubmit={submit} className="grid grid-cols-2 gap-3 pb-2">
         <Field label="Deal name" className="col-span-2"><Input autoFocus required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="AI receptionist build — Acme Dental" /></Field>
+        <Field label="Setup fee ($, one-time)"><Input type="number" min={0} step="any" inputMode="decimal" value={f.setup_fee} onChange={(e) => setF({ ...f, setup_fee: e.target.value })} placeholder="0" /></Field>
+        <Field label="Monthly value ($/mo)"><Input type="number" min={0} step="any" inputMode="decimal" value={f.monthly_value} onChange={(e) => setF({ ...f, monthly_value: e.target.value })} placeholder="0" /></Field>
+        {tcv > 0 && (
+          <p className="col-span-2 -mt-1 text-xs text-fg-3">
+            Potential value: <b className="text-fg">{money(tcv)}</b>{monthly > 0 && ` over ${term} months`}
+          </p>
+        )}
         <Field label="Person"><ContactPicker value={f.contact_id} valueLabel={defaults?.contact_label} onChange={(id) => setF({ ...f, contact_id: id })} /></Field>
         <Field label="Company"><CompanyPicker value={f.company_id} onChange={(id) => setF({ ...f, company_id: id })} /></Field>
         <Field label="Stage">

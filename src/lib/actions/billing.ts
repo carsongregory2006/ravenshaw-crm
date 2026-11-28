@@ -5,6 +5,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { requireProfile } from "@/lib/auth";
 import { safe } from "@/lib/actions/util";
 import { logActivity } from "@/lib/activity";
+import { CONTRACTS_ON_HOLD } from "@/lib/features";
 import { sendContractForDeal, resendContract as resendContractLib, refreshContractStatus } from "@/lib/billing/contracts";
 import { onContractSigned } from "@/lib/billing/onboarding";
 import { issueInvoice, retryInvoice as retryInvoiceLib, voidInvoice as voidInvoiceLib, getInvoiceLines, type InvoiceItem } from "@/lib/billing/invoices";
@@ -86,6 +87,7 @@ export async function getDealBilling(dealId: string) {
 // ───────── Contracts ─────────
 export async function sendContract(dealId: string) {
   return safe(async () => {
+    if (CONTRACTS_ON_HOLD) throw new Error("Sending contracts is on hold for now.");
     const me = await requireProfile();
     await assertDealAccess(dealId);
     const c = await sendContractForDeal(dealId, me.id);

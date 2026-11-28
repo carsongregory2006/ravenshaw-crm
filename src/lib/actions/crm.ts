@@ -237,10 +237,11 @@ export async function deleteCompanies(ids: string[]) {
 
 // ───────────── Deals ─────────────
 
-export async function createDeal(input: Partial<Deal> & { name: string }) {
+export async function createDeal(full: Partial<Deal> & { name: string; setup_fee?: number | null; monthly_value?: number | null }) {
   return safe(async () => {
     const profile = await me();
     const supabase = await createClient();
+    const { setup_fee, monthly_value, ...input } = full;
     if (!input.name.trim()) throw new Error("Deal name is required");
     let stageId = input.stage_id;
     if (!stageId) {
@@ -257,6 +258,15 @@ export async function createDeal(input: Partial<Deal> & { name: string }) {
       owner_id: input.owner_id ?? profile.id,
     }).select("id, deal_number").single();
     if (error) throw new Error(error.message);
+    // Deal value lives in line items (a trigger keeps the deal totals in sync).
+    const items = [
+      ...(Number(setup_fee) > 0 ? [{ deal_id: data.id, name: "Setup", type: "one_time" as const, unit_price: Number(setup_fee), position: 0 }] : []),
+      ...(Number(monthly_value) > 0 ? [{ deal_id: data.id, name: "Monthly retainer", type: "recurring" as const, unit_price: Number(monthly_value), interval_months: 1, position: 1 }] : []),
+    ];
+    if (items.length) {
+      const { error: liError } = await supabase.from("deal_line_items").insert(items);
+      if (liError) throw new Error(`Deal created, but the value couldn't be saved: ${liError.message}`);
+    }
     await supabase.from("activities").insert({ type: "system", deal_id: data.id, contact_id: input.contact_id ?? null, title: `Deal ${data.deal_number} created`, actor_id: profile.id });
     if (input.contact_id) await supabase.from("contacts").update({ status: "prospect" }).eq("id", input.contact_id).eq("status", "lead");
     revalidatePath("/deals");
