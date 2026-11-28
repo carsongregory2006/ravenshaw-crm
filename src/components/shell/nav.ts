@@ -43,6 +43,7 @@ export const NAV: NavSection[] = [
       hub({ href: "/dialer", label: "Calling", icon: Zap, pages: [
         { href: "/dialer", label: "Power Dialer", icon: Zap },
         { href: "/cold-calling", label: "Cold Calling", icon: TrendingUp },
+        { href: "/team", label: "Team", icon: Users, roles: STAFF },
       ] }),
       hub({ href: "/clients", label: "Clients", icon: BadgeCheck, pages: [
         { href: "/clients", label: "Clients", icon: BadgeCheck },
