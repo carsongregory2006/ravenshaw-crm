@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, User, Building2, Target, BadgeCheck, Rocket, MessagesSquare, Calendar, CheckSquare,
   BarChart3, Landmark, Phone, Zap, Users, TrendingUp, Receipt, Wallet, Coins, Globe, Workflow, Settings, CalendarCheck, FolderKanban,
-  Megaphone, Archive, Trophy, LayoutTemplate, Filter, Bot, Gauge, type LucideIcon,
+  Megaphone, Archive, Trophy, LayoutTemplate, Filter, Bot, Gauge, Gift, Mail, type LucideIcon,
 } from "lucide-react";
 import type { UserRole } from "@/lib/types";
 
@@ -58,6 +58,8 @@ export const NAV: NavSection[] = [
         { href: "/marketing", label: "Dashboard", icon: Gauge, roles: ADMIN },
         { href: "/marketing/campaigns", label: "Campaigns", icon: Megaphone, roles: ADMIN },
         { href: "/marketing/funnel", label: "Funnel", icon: Filter, roles: ADMIN },
+        { href: "/marketing/freebies", label: "Free offers", icon: Gift, roles: ADMIN },
+        { href: "/marketing/newsletter", label: "Newsletter", icon: Mail, roles: ADMIN },
         { href: "/marketing/agents", label: "Agents", icon: Bot, roles: ADMIN },
         { href: "/marketing/winners", label: "Winners", icon: Trophy, roles: ADMIN },
         { href: "/marketing/landers", label: "Landers & forms", icon: LayoutTemplate, roles: ADMIN },
