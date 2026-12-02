@@ -5,8 +5,12 @@ import { rangeFrom } from "@/lib/marketing";
 import { newsletterData, FUNNEL_APP } from "@/lib/funnel-data";
 import { Page, PageBody } from "@/components/ui/page";
 import { Card, Stat } from "@/components/ui/misc";
-import { MarketingHeader, fmtInt, fmtPct } from "@/components/marketing/header";
+import { MarketingHeader } from "@/components/marketing/header";
 import { ExternalLink } from "lucide-react";
+
+// Formatters live here (not imported from the client header file): this is a server component.
+const fmtInt = (v: number) => v.toLocaleString("en-CA");
+const fmtPct = (num: number, den: number) => (den ? `${((num / den) * 100).toFixed(1)}%` : "—");
 
 export const metadata = { title: "Marketing · Newsletter" };
 export const dynamic = "force-dynamic";
