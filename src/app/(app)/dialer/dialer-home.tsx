@@ -166,6 +166,11 @@ export function DialerHome() {
         {tab === "settings" ? <DialerSettingsPanel voicemails={voicemails} /> : (
         <div className="space-y-4">
         <ListPicker lists={lists} loading={loading} selectedId={listId} onSelect={setListId} onImport={() => setImportOpen(true)} onRename={setRenaming} canEdit={canEdit} assigneeName={nameOf} />
+        {selected && (
+          <Card title={<>Leads in {selected.name} <span className="font-normal text-fg-3">· {selected.pending} to call · {selected.called} called</span></>}>
+            <LeadSheet list={selected} starting={starting} height="420px" onStart={(ids) => start({ listId: selected.id, contactIds: ids })} />
+          </Card>
+        )}
         <div className="grid gap-4 lg:grid-cols-[360px_1fr]">
           <div className="space-y-4">
             <Card title="Start a dialing session">
@@ -351,62 +356,106 @@ function RenameDialog({ list, onClose, onSaved }: { list: ListRow; onClose: () =
   );
 }
 
-interface ItemRow { contact_id: string; status: string; last_outcome: string | null; last_called_at: string | null; notes: string | null; added_at: string | null; created_at: string; available_at: string | null; attempts: number; contact: { first_name: string | null; last_name: string | null; email: string | null; phone: string | null; do_not_contact: boolean; phone_bad: boolean } | null }
+interface ItemRow { contact_id: string; status: string; last_outcome: string | null; last_called_at: string | null; notes: string | null; added_at: string | null; created_at: string; available_at: string | null; attempts: number; contact: { first_name: string | null; last_name: string | null; email: string | null; phone: string | null; title: string | null; do_not_contact: boolean; phone_bad: boolean; custom_fields: Record<string, unknown> | null; company: { name: string } | null } | null }
 
-/** A list's leads; tick some to dial just those. */
-function ListDialog({ list, onClose, onStart, starting }: { list: ListRow; onClose: () => void; onStart: (ids: string[]) => void; starting: boolean }) {
+const cell = (v: unknown) => (v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v).trim());
+const th = "sticky top-0 z-10 whitespace-nowrap border-b border-r border-border bg-bg-2 px-2 py-1.5 text-left font-medium last:border-r-0";
+const td = "max-w-[260px] truncate whitespace-nowrap border-b border-r border-border-light px-2 py-1 last:border-r-0";
+
+/** A list's leads as a spreadsheet: every column from the import, search, and tick some to dial just those. */
+function LeadSheet({ list, onStart, starting, height = "60vh" }: { list: ListRow; onStart: (ids: string[]) => void; starting: boolean; height?: string }) {
   const [items, setItems] = useState<ItemRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [q, setQ] = useState("");
   useEffect(() => {
+    setLoading(true);
+    setSel(new Set());
     createClient().from("lead_list_items")
-      .select("contact_id, status, last_outcome, last_called_at, notes, added_at, created_at, available_at, attempts, contact:contacts(first_name, last_name, email, phone, do_not_contact, phone_bad)")
-      .eq("list_id", list.id).order("position").limit(2000)
+      .select("contact_id, status, last_outcome, last_called_at, notes, added_at, created_at, available_at, attempts, contact:contacts(first_name, last_name, email, phone, title, do_not_contact, phone_bad, custom_fields, company:companies(name))")
+      .eq("list_id", list.id).order("position").limit(5000)
       .then(({ data }) => { setItems((data as unknown as ItemRow[]) ?? []); setLoading(false); });
-  }, [list.id]);
+  }, [list.id, list.total, list.called, list.skipped]);
+  /** Extra CSV columns (city, website, etc.), in the order they first appear. */
+  const extra = useMemo(() => {
+    const keys: string[] = [];
+    for (const i of items) for (const [k, v] of Object.entries(i.contact?.custom_fields ?? {})) if (cell(v) && !keys.includes(k)) keys.push(k);
+    return keys;
+  }, [items]);
+  const has = useMemo(() => ({
+    company: items.some((i) => i.contact?.company?.name), title: items.some((i) => i.contact?.title),
+    email: items.some((i) => i.contact?.email), notes: items.some((i) => i.notes),
+  }), [items]);
   const shown = useMemo(() => {
     const n = q.trim().toLowerCase();
-    return n ? items.filter((i) => [contactLabel(i.contact ?? {}), i.contact?.phone].some((s) => s?.toLowerCase().includes(n))) : items;
+    if (!n) return items;
+    return items.filter((i) => [contactLabel(i.contact ?? {}), i.contact?.phone, i.contact?.email, i.contact?.company?.name, i.contact?.title, i.notes,
+      ...Object.values(i.contact?.custom_fields ?? {}).map(cell)].some((s) => s?.toLowerCase().includes(n)));
   }, [items, q]);
+  const rowNum = useMemo(() => new Map(items.map((i, n) => [i.contact_id, n + 1])), [items]);
   const dialable = (i: ItemRow) => !!i.contact?.phone && !i.contact.do_not_contact && !i.contact.phone_bad;
+  const recycled = list.source === "recycled";
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search any column" className="h-7 w-64 text-xs" />
+        <span className="text-xs text-fg-3">{q ? `${shown.length} of ${items.length}` : `${items.length}`} leads{sel.size ? ` · ${sel.size} selected` : " · tick leads to dial only those"}</span>
+        <Button size="xs" variant="primary" icon={Play} className="ml-auto" loading={starting} disabled={!sel.size} onClick={() => onStart([...sel])}>Dial selected</Button>
+      </div>
+      {loading ? <div className="flex justify-center py-8"><Spinner /></div> : !items.length ? <p className="py-6 text-center text-xs text-fg-3">This list has no leads.</p> : (
+        <div className="overflow-auto rounded-md border border-border" style={{ maxHeight: height }}>
+          <table className="min-w-full border-separate border-spacing-0 text-[12px]">
+            <thead className="text-fg-3">
+              <tr>
+                <th className={cn(th, "w-8")}><Checkbox checked={shown.some(dialable) && shown.filter(dialable).every((i) => sel.has(i.contact_id))}
+                  onChange={(e) => setSel(e.target.checked ? new Set(shown.filter(dialable).map((i) => i.contact_id)) : new Set())} /></th>
+                <th className={cn(th, "w-10 text-right")}>#</th>
+                <th className={th}>Name</th><th className={th}>Phone</th>
+                {has.company && <th className={th}>Company</th>}{has.title && <th className={th}>Title</th>}{has.email && <th className={th}>Email</th>}
+                {extra.map((k) => <th key={k} className={cn(th, "capitalize")}>{k.replace(/_/g, " ")}</th>)}
+                <th className={th}>Status</th><th className={th}>Last outcome</th><th className={th}>Last called</th>
+                {has.notes && <th className={th}>Notes</th>}
+                {recycled && <><th className={th}>Call again</th><th className={th}>Attempts</th></>}
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((i) => {
+                const c = i.contact;
+                return (
+                  <tr key={i.contact_id} className={cn("hover:bg-hover", !dialable(i) && "text-fg-4", sel.has(i.contact_id) && "bg-accent/5")}>
+                    <td className={td}><Checkbox disabled={!dialable(i)} checked={sel.has(i.contact_id)}
+                      onChange={(e) => setSel((s) => { const n = new Set(s); if (e.target.checked) n.add(i.contact_id); else n.delete(i.contact_id); return n; })} /></td>
+                    <td className={cn(td, "text-right tabular-nums text-fg-4")}>{rowNum.get(i.contact_id)}</td>
+                    <td className={td}><Link href={`/contacts/${i.contact_id}`} className="font-medium hover:underline">{contactLabel(c ?? {}) || "Unnamed"}</Link></td>
+                    <td className={cn(td, "tabular-nums")}>{fmtPhone(c?.phone)}{c?.phone_bad && <Tag className="ml-1" color="red">Bad</Tag>}{c?.do_not_contact && <Tag className="ml-1" color="red">DNC</Tag>}</td>
+                    {has.company && <td className={td} title={c?.company?.name ?? ""}>{c?.company?.name}</td>}
+                    {has.title && <td className={td} title={c?.title ?? ""}>{c?.title}</td>}
+                    {has.email && <td className={td} title={c?.email ?? ""}>{c?.email}</td>}
+                    {extra.map((k) => { const v = cell(c?.custom_fields?.[k]); return <td key={k} className={td} title={v}>{v}</td>; })}
+                    <td className={cn(td, "capitalize text-fg-3")}>{i.status}</td>
+                    <td className={td}>{dispositionLabel(i.last_outcome) ?? <span className="text-fg-4">—</span>}</td>
+                    <td className={cn(td, "text-fg-3")}>{i.last_called_at ? <Time value={i.last_called_at} format="date" /> : "—"}</td>
+                    {has.notes && <td className={td} title={i.notes ?? ""}>{i.notes}</td>}
+                    {recycled && <>
+                      <td className={cn(td, "text-fg-3")}>{i.status !== "pending" ? "—" : i.available_at && new Date(i.available_at) > new Date() ? <Time value={i.available_at} format="datetime" /> : "Now"}</td>
+                      <td className={cn(td, "tabular-nums text-fg-3")}>{i.attempts}</td>
+                    </>}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ListDialog({ list, onClose, onStart, starting }: { list: ListRow; onClose: () => void; onStart: (ids: string[]) => void; starting: boolean }) {
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()} size="xl" title={list.name} description={`${list.total} leads · ${list.pending} to call · ${list.called} called`}
-      footer={<>
-        <span className="mr-auto self-center text-xs text-fg-3">{sel.size ? `${sel.size} selected` : "Tick leads to dial only those"}</span>
-        <Button onClick={onClose}>Close</Button>
-        <Button variant="primary" icon={Play} loading={starting} disabled={!sel.size} onClick={() => onStart([...sel])}>Dial selected</Button>
-      </>}>
-      <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name or phone" className="mb-2" />
-      {loading ? <div className="flex justify-center py-8"><Spinner /></div> : (
-        <table className="w-full text-[13px]">
-          <thead className="text-left text-xs text-fg-3">
-            <tr className="border-b border-border-light">
-              <th className="w-8 py-1.5"><Checkbox checked={shown.length > 0 && shown.filter(dialable).every((i) => sel.has(i.contact_id))}
-                onChange={(e) => setSel(e.target.checked ? new Set(shown.filter(dialable).map((i) => i.contact_id)) : new Set())} /></th>
-              <th className="py-1.5 font-medium">Name</th><th className="py-1.5 font-medium">Phone</th><th className="py-1.5 font-medium">Status</th><th className="py-1.5 font-medium">Last outcome</th><th className="py-1.5 font-medium">Added</th>
-              {list.source === "recycled" && <><th className="py-1.5 font-medium">Call again</th><th className="py-1.5 font-medium">Attempts</th></>}
-            </tr>
-          </thead>
-          <tbody>
-            {shown.map((i) => (
-              <tr key={i.contact_id} className={cn("border-b border-border-light last:border-0", !dialable(i) && "text-fg-4")}>
-                <td className="py-1.5"><Checkbox disabled={!dialable(i)} checked={sel.has(i.contact_id)}
-                  onChange={(e) => setSel((s) => { const n = new Set(s); if (e.target.checked) n.add(i.contact_id); else n.delete(i.contact_id); return n; })} /></td>
-                <td className="py-1.5"><Link href={`/contacts/${i.contact_id}`} className="hover:underline">{contactLabel(i.contact ?? {}) || "Unnamed"}</Link></td>
-                <td className="py-1.5 tabular-nums">{fmtPhone(i.contact?.phone)}{i.contact?.phone_bad && <Tag className="ml-1" color="red">Bad</Tag>}{i.contact?.do_not_contact && <Tag className="ml-1" color="red">DNC</Tag>}</td>
-                <td className="py-1.5 capitalize text-fg-3">{i.status}</td>
-                <td className="py-1.5">{dispositionLabel(i.last_outcome) ?? <span className="text-fg-4">—</span>}</td>
-                <td className="py-1.5 text-fg-3"><Time value={i.added_at ?? i.created_at} format="date" /></td>
-                {list.source === "recycled" && <>
-                  <td className="py-1.5 text-fg-3">{i.status !== "pending" ? "—" : i.available_at && new Date(i.available_at) > new Date() ? <Time value={i.available_at} format="datetime" /> : "Now"}</td>
-                  <td className="py-1.5 tabular-nums text-fg-3">{i.attempts}</td>
-                </>}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      footer={<Button onClick={onClose}>Close</Button>}>
+      <LeadSheet list={list} onStart={onStart} starting={starting} />
     </Dialog>
   );
 }
