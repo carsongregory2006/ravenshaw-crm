@@ -10,10 +10,10 @@ import type { FreebieFunnel } from "@/lib/funnel-data";
 
 const steps = (f: FreebieFunnel) => [
   { label: "Visitors", value: f.visitors },
-  { label: "Clicked the button", value: f.clicked },
-  { label: "Entered their name", value: f.step1 },
-  { label: "Opted in", value: f.optedIn },
-  { label: "Opened the download", value: f.opened },
+  { label: "Started the quiz", value: f.clicked },
+  { label: "Finished the quiz", value: f.step1 },
+  { label: "Unlocked the plan (email + phone)", value: f.optedIn },
+  { label: "Downloaded the PDF", value: f.opened },
   { label: "Clicked the audit link", value: f.auditLink },
   { label: "Applied for the audit", value: f.auditApplied },
 ];
@@ -32,17 +32,17 @@ export function FreebiesView({ days, rows }: { days: number; rows: FreebieFunnel
           <div className="space-y-4 p-3">
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
               <Stat label="Visitors" value={fmtInt(total.visitors)} />
-              <Stat label="Opted in" value={fmtInt(total.optedIn)} sub={`${fmtPct(total.optedIn, total.visitors)} of visitors`} />
-              <Stat label="Opened the download" value={fmtInt(total.opened)} sub={`${fmtPct(total.opened, total.optedIn)} of opt-ins`} />
+              <Stat label="Unlocked the plan" value={fmtInt(total.optedIn)} sub={`${fmtPct(total.optedIn, total.visitors)} of visitors`} />
+              <Stat label="Downloaded the PDF" value={fmtInt(total.opened)} sub={`${fmtPct(total.opened, total.optedIn)} of opt-ins`} />
               <Stat label="Applied for the audit" value={fmtInt(total.auditApplied)} sub={`${fmtPct(total.auditApplied, total.optedIn)} of opt-ins`} />
             </div>
 
-            <Card title="Each freebie, side by side" padded={false}>
+            <Card title="Each page, side by side" padded={false}>
               <div className="overflow-x-auto">
                 <table className="w-full text-[13px]">
                   <thead className="text-left text-xs text-fg-3"><tr className="border-b border-border-light">
                     <th className="px-3 py-1.5 font-medium">Freebie</th>
-                    {["Visitors", "Clicked", "Name", "Opted in", "Opted-in rate", "Opened", "Audit link", "Applied"].map((h) => <th key={h} className="px-3 py-1.5 text-right font-medium">{h}</th>)}
+                    {["Visitors", "Started", "Finished", "Unlocked", "Unlock rate", "PDF", "Audit link", "Applied"].map((h) => <th key={h} className="px-3 py-1.5 text-right font-medium">{h}</th>)}
                   </tr></thead>
                   <tbody>{rows.map((r) => (
                     <tr key={r.slug} className="cursor-pointer border-b border-border-light last:border-0 hover:bg-hover" onClick={() => setPick(r.slug)}>
@@ -80,7 +80,7 @@ export function FreebiesView({ days, rows }: { days: number; rows: FreebieFunnel
                 </Card>
               </div>
             )}
-            <p className="text-xs text-fg-4">Visitors are distinct browser sessions (bots and link previews are filtered out). Everything after “Opted in” counts people, not clicks. To see who opted in, open People and filter by the <code>funnel-lead</code> tag.</p>
+            <p className="text-xs text-fg-4">Visitors are distinct browser sessions (bots and link previews are filtered out). Everything after “Unlocked” counts people, not clicks. Unlocking means they gave email and phone to get their plan. To see who opted in, open People and filter by the <code>funnel-lead</code> tag.</p>
           </div>
         )}
       </PageBody>
