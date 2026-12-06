@@ -17,12 +17,13 @@ import { archiveListAction, assignListAction, renameListAction, resetListAction,
 import { useProfile } from "@/components/shell/profile-context";
 import { loadUsers, type UserOption } from "@/components/records/pickers";
 import { dispositionLabel } from "@/lib/dispositions";
-import { cn, contactLabel, fmtPhone, lineLabel } from "@/lib/utils";
+import { areaCity, areaCode, cn, contactLabel, fmtPhone } from "@/lib/utils";
 import type { LeadList, VoicemailDrop } from "@/lib/types";
 import { ContactsListDialog, LeadImportDialog, isCsv } from "./lead-import";
 import { VoicemailManager } from "./voicemails";
 import { CallerIdHealthCard, FoldersCard, useCallerIdHealth, useFolders } from "./folders";
 import { DialerSettingsPanel } from "./dialer-settings";
+import { CallerBanner, CallerSelect } from "./caller";
 
 type Counts = { total: number; pending: number; waiting: number; called: number; skipped: number };
 type ListRow = LeadList & Counts;
@@ -147,6 +148,11 @@ export function DialerHome() {
 
   const selected = lists.find((l) => l.id === listId);
 
+  /** Every quick "Dial" button asks first, so you see (and can change) the number before anything is dialed. */
+  type StartOpts = { listId: string | null; contactIds?: string[]; name?: string; label: string; count: number };
+  const [confirm, setConfirm] = useState<StartOpts | null>(null);
+  const ask = (o: StartOpts) => { setViewList(null); setConfirm(o); };
+
   return (
     <Page>
       <PageHeader icon={Zap} title="Power Dialer" actions={<>
@@ -168,7 +174,7 @@ export function DialerHome() {
         <ListPicker lists={lists} loading={loading} selectedId={listId} onSelect={setListId} onImport={() => setImportOpen(true)} onRename={setRenaming} canEdit={canEdit} assigneeName={nameOf} />
         {selected && (
           <Card title={<>Leads in {selected.name} <span className="font-normal text-fg-3">· {selected.pending} to call · {selected.called} called</span></>}>
-            <LeadSheet list={selected} starting={starting} height="420px" onStart={(ids) => start({ listId: selected.id, contactIds: ids })} />
+            <LeadSheet list={selected} starting={starting} height="420px" onStart={(ids) => ask({ listId: selected.id, contactIds: ids, label: selected.name, count: ids.length })} />
           </Card>
         )}
         <div className="grid gap-4 lg:grid-cols-[360px_1fr]">
@@ -180,12 +186,10 @@ export function DialerHome() {
                   {selected ? <div className="truncate font-medium">{selected.name} <span className="font-normal text-fg-3">· {selected.pending} to call</span></div>
                     : <div className="text-fg-3">Pick a list above</div>}
                 </div>
-                <Field label="Call from" hint={from === "local" ? "Uses your number closest to each lead's area code (falls back to your default)." : undefined}>
-                  <Select value={from} onChange={(e) => setFrom(e.target.value)}>
-                    <option value="local">Local presence (auto-match area code)</option>
-                    {lines.map((l) => <option key={l} value={l}>{lineLabel(l)}{l === defaultLine ? " (default)" : ""}{healthOf(l) ? ` · health ${healthOf(l)}/5` : ""}</option>)}
-                  </Select>
+                <Field label="Call from">
+                  <CallerSelect value={from} onChange={setFrom} lines={lines} defaultLine={defaultLine} healthOf={healthOf} />
                 </Field>
+                <CallerBanner choice={from} defaultLine={defaultLine} />
                 <Field label="Voicemail drop" hint="Plays when you press Left VM (key 2) during a call.">
                   <Select value={voicemailId} onChange={(e) => setVoicemailId(e.target.value)}>
                     <option value="">None (just log the outcome)</option>
@@ -207,7 +211,7 @@ export function DialerHome() {
               </div>
             </Card>
             <FoldersCard folders={folders} reload={reloadFolders} starting={starting}
-              onDial={(ids, name) => start({ listId: null, contactIds: ids, name })} />
+              onDial={(ids, name) => ask({ listId: null, contactIds: ids, name, label: name, count: ids.length })} />
             <CallerIdHealthCard rows={lineHealth} />
             <VoicemailManager voicemails={voicemails} onChanged={load} />
           </div>
@@ -241,7 +245,7 @@ export function DialerHome() {
                         )}
                         <td className="px-3 py-2 text-fg-3"><Time value={l.created_at} format="date" /></td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
-                          <Button size="xs" variant="ghost" icon={Play} disabled={!l.pending} onClick={() => { setListId(l.id); start({ listId: l.id }); }}>Dial</Button>
+                          <Button size="xs" variant="ghost" icon={Play} disabled={!l.pending} onClick={() => { setListId(l.id); ask({ listId: l.id, label: l.name, count: onlyPending ? l.pending : l.total }); }}>Dial</Button>
                           {canEdit(l) && <Button size="xs" variant="ghost" icon={Pencil} title="Rename list" onClick={() => setRenaming(l)} />}
                           <Button size="xs" variant="ghost" icon={RotateCcw} title="Put every lead back in the queue"
                             onClick={async () => { const r = await resetListAction(l.id); if (!r.ok) return toast.error(r.error); toast.success("List reset"); load(); }}>Reset</Button>
@@ -268,7 +272,20 @@ export function DialerHome() {
       <ContactsListDialog open={contactsOpen} onOpenChange={setContactsOpen} onDone={(id) => { load(); setListId(id); }} />
       {renaming && <RenameDialog list={renaming} onClose={() => setRenaming(null)} onSaved={() => { setRenaming(null); load(); }} />}
       {viewList && <ListDialog list={viewList} onClose={() => setViewList(null)} starting={starting}
-        onStart={(ids) => start({ listId: viewList.id, contactIds: ids })} />}
+        onStart={(ids) => ask({ listId: viewList.id, contactIds: ids, label: viewList.name, count: ids.length })} />}
+      {confirm && (
+        <Dialog open onOpenChange={(o) => !o && setConfirm(null)} size="sm" title="Start dialing?"
+          description={`${confirm.label} · ${confirm.count} lead${confirm.count === 1 ? "" : "s"}`}
+          footer={<><Button onClick={() => setConfirm(null)}>Cancel</Button>
+            <Button variant="primary" icon={Play} loading={starting} onClick={async () => { const o = confirm; await start(o); setConfirm(null); }}>Start dialing</Button></>}>
+          <div className="space-y-3">
+            <Field label="Call from">
+              <CallerSelect value={from} onChange={setFrom} lines={lines} defaultLine={defaultLine} healthOf={healthOf} />
+            </Field>
+            <CallerBanner choice={from} defaultLine={defaultLine} />
+          </div>
+        </Dialog>
+      )}
     </Page>
   );
 }
@@ -386,21 +403,50 @@ function LeadSheet({ list, onStart, starting, height = "60vh" }: { list: ListRow
     company: items.some((i) => i.contact?.company?.name), title: items.some((i) => i.contact?.title),
     email: items.some((i) => i.contact?.email), notes: items.some((i) => i.notes),
   }), [items]);
+  const recycled = list.source === "recycled";
+  // Recycled list: filter by the lead's area code.
+  const [area, setArea] = useState("");
+  useEffect(() => { setArea(""); }, [list.id]);
+  const areas = useMemo(() => {
+    if (!recycled) return [];
+    const n = new Map<string, number>();
+    for (const i of items) { const a = areaCode(i.contact?.phone); if (a.length === 3) n.set(a, (n.get(a) ?? 0) + 1); }
+    return [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [items, recycled]);
   const shown = useMemo(() => {
     const n = q.trim().toLowerCase();
-    if (!n) return items;
-    return items.filter((i) => [contactLabel(i.contact ?? {}), i.contact?.phone, i.contact?.email, i.contact?.company?.name, i.contact?.title, i.notes,
+    const byArea = area ? items.filter((i) => areaCode(i.contact?.phone) === area) : items;
+    if (!n) return byArea;
+    return byArea.filter((i) => [contactLabel(i.contact ?? {}), i.contact?.phone, i.contact?.email, i.contact?.company?.name, i.contact?.title, i.notes,
       ...Object.values(i.contact?.custom_fields ?? {}).map(cell)].some((s) => s?.toLowerCase().includes(n)));
-  }, [items, q]);
+  }, [items, q, area]);
   const rowNum = useMemo(() => new Map(items.map((i, n) => [i.contact_id, n + 1])), [items]);
   const dialable = (i: ItemRow) => !!i.contact?.phone && !i.contact.do_not_contact && !i.contact.phone_bad;
-  const recycled = list.source === "recycled";
+  /** Leads in the chosen area code that are due now (pending and past their call-again time). */
+  const areaReady = useMemo(() => {
+    if (!area) return [];
+    const now = new Date();
+    return items.filter((i) => areaCode(i.contact?.phone) === area && dialable(i) && i.status === "pending" && (!i.available_at || new Date(i.available_at) <= now))
+      .map((i) => i.contact_id);
+  }, [items, area]);
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search any column" className="h-7 w-64 text-xs" />
-        <span className="text-xs text-fg-3">{q ? `${shown.length} of ${items.length}` : `${items.length}`} leads{sel.size ? ` · ${sel.size} selected` : " · tick leads to dial only those"}</span>
-        <Button size="xs" variant="primary" icon={Play} className="ml-auto" loading={starting} disabled={!sel.size} onClick={() => onStart([...sel])}>Dial selected</Button>
+        {areas.length > 0 && (
+          <Select aria-label="Area code" value={area} onChange={(e) => { setArea(e.target.value); setSel(new Set()); }} className="h-7 w-48 text-xs">
+            <option value="">All area codes</option>
+            {areas.map(([a, n]) => <option key={a} value={a}>{a}{areaCity(a) ? ` · ${areaCity(a)}` : ""} ({n})</option>)}
+          </Select>
+        )}
+        <span className="text-xs text-fg-3">{q || area ? `${shown.length} of ${items.length}` : `${items.length}`} leads{sel.size ? ` · ${sel.size} selected` : " · tick leads to dial only those"}</span>
+        <div className="ml-auto flex items-center gap-2">
+          {area && (
+            <Button size="xs" icon={Play} loading={starting} disabled={!areaReady.length} onClick={() => onStart(areaReady)}
+              title="Dial every lead in this area code that's due now">Dial {area} · {areaReady.length} ready</Button>
+          )}
+          <Button size="xs" variant="primary" icon={Play} loading={starting} disabled={!sel.size} onClick={() => onStart([...sel])}>Dial selected</Button>
+        </div>
       </div>
       {loading ? <div className="flex justify-center py-8"><Spinner /></div> : !items.length ? <p className="py-6 text-center text-xs text-fg-3">This list has no leads.</p> : (
         <div className="overflow-auto rounded-md border border-border" style={{ maxHeight: height }}>

@@ -1,9 +1,10 @@
 "use client";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
-  Ban, Building2, CalendarCheck, CalendarClock, ChevronRight, Loader2, Mic, MicOff, Pause, Phone, PhoneOff, Play, Send, SkipForward, Square, Voicemail, Zap,
+  ArrowLeftRight, Ban, Building2, CalendarCheck, CalendarClock, ChevronRight, Loader2, Mic, MicOff, Pause, Phone, PhoneOff, Play, Send, SkipForward, Square, Voicemail, Zap,
 } from "lucide-react";
 import { Page, PageBody, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
@@ -21,7 +22,7 @@ import { createClient } from "@/lib/supabase/client";
 import { phoneLinesAction, updateCallAction } from "@/lib/actions/comms";
 import {
   createCallbackTaskAction, endSessionAction, leadHistoryAction, loadSessionAction, markDncAction, moveToFolderAction, sendTemplateAction,
-  setSessionPositionAction, voicemailUrlAction, type SessionLead,
+  setSessionCallerAction, setSessionPositionAction, startSessionAction, voicemailUrlAction, type SessionLead,
 } from "@/lib/actions/dialer";
 import { DISPOSITIONS, dispositionLabel } from "@/lib/dispositions";
 import { computeStats, fmtSecs, type CallLite, type DialStats } from "@/lib/dialer/stats";
@@ -31,6 +32,7 @@ import { callingWindow, DEFAULT_DIALER_SETTINGS, type DialerSettings } from "@/l
 import { EditLeadDialog } from "./edit-lead";
 import { prettyKey } from "@/lib/csv-mapping";
 import { BookMeetingDialog } from "./book-meeting";
+import { CallerBanner, CallerSelect, type CallerChoice } from "../../caller";
 
 type Stage = "ready" | "dialing" | "wrapup" | "callback" | "countdown" | "done" | "ended";
 type History = { health: SessionLead["health"]; folderId: string | null; calls: { id: string; direction: string; started_at: string; duration_sec: number | null; status: string; disposition: string | null; notes: string | null }[]; activities: { id: string; type: string; title: string; body: string | null; created_at: string }[] };
@@ -53,6 +55,9 @@ export function SessionRunner({ id }: { id: string }) {
   const [calls, setCalls] = useState<(CallLite & { id: string; contact_id: string | null })[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [lines, setLines] = useState<string[]>([]);
+  const [defaultLine, setDefaultLine] = useState<string | null>(null);
+  const [switchingList, setSwitchingList] = useState(false);
+  const router = useRouter();
   const [templates, setTemplates] = useState<Template[]>([]);
   const [vm, setVm] = useState<{ id: string; name: string; url: string | null } | null>(null);
   const [settings, setSettings] = useState<DialerSettings>(DEFAULT_DIALER_SETTINGS);
@@ -109,7 +114,7 @@ export function SessionRunner({ id }: { id: string }) {
         setVm({ ...voicemail, url: u.ok ? u.data.url : null });
       }
     });
-    phoneLinesAction().then((r) => r.ok && setLines(r.data.lines));
+    phoneLinesAction().then((r) => { if (r.ok) { setLines(r.data.lines); setDefaultLine(r.data.defaultLine); } });
     createClient().from("templates").select("*").order("name").then(({ data }) => setTemplates((data as Template[]) ?? []));
   }, [id]);
 
@@ -309,6 +314,29 @@ export function SessionRunner({ id }: { id: string }) {
     if (!r.ok) return toast.error(r.error);
     toast.success(r.data.channel === "sms" ? "Text sent" : "Email sent");
   };
+  /** Change the caller ID mid-session. Takes effect from the next call. */
+  const changeCaller = async (v: CallerChoice) => {
+    if (!session) return;
+    const r = await setSessionCallerAction(id, v === "local" ? "local" : "fixed", v === "local" ? (defaultLine ?? session.from_number) : v);
+    if (!r.ok) return toast.error(r.error);
+    setSession({ ...session, from_mode: r.data.fromMode, from_number: r.data.fromNumber });
+    toast.success(`${v === "local" ? "Local presence" : `Calling from ${lineLabel(v)}`}${live ? " from the next call" : ""}`);
+  };
+
+  /** Move to another lead list: start a new session on it (same settings), then close this one. */
+  const switchList = async (listId: string, caller: CallerChoice) => {
+    if (!session) return;
+    if (live) return toast.error("Hang up first, then switch lists");
+    if (lastCallId && notes.trim() && notes !== savedNotes) await updateCallAction(lastCallId, { notes: notes.trim() });
+    const r = await startSessionAction({
+      listId, onlyPending: true, fromMode: caller === "local" ? "local" : "fixed", fromNumber: caller === "local" ? (defaultLine ?? session.from_number) : caller,
+      thresholdSec: session.conversation_threshold_sec, advanceDelaySec: session.advance_delay_sec, voicemailDropId: session.voicemail_drop_id,
+    });
+    if (!r.ok) return toast.error(r.error);
+    await endSessionAction(id);
+    router.push(`/dialer/session/${r.data.id}`);
+  };
+
   const end = async () => {
     setEnding(true);
     if (live) p.hangup();
@@ -324,7 +352,7 @@ export function SessionRunner({ id }: { id: string }) {
   // ── Keyboard: 1–6 outcomes, S skip, P pause, D DNC, E end, Enter = start / next now ──
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e: KeyboardEvent) => {
-    if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey || stage === "ended" || confirmEnd || booking || editing) return;
+    if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey || stage === "ended" || confirmEnd || booking || editing || switchingList) return;
     const k = e.key.toLowerCase();
     const i = Number(k) - 1;
     if (i >= 0 && i < KEY_OUTCOMES.length) { e.preventDefault(); pickOutcome(KEY_OUTCOMES[i]); }
@@ -375,6 +403,7 @@ export function SessionRunner({ id }: { id: string }) {
         <span className="mx-2 h-4 w-px bg-border" />
         <Button size="sm" icon={paused ? Play : Pause} onClick={paused ? resume : togglePause}>{paused ? "Resume" : "Pause"} <Kbd>P</Kbd></Button>
         <Button size="sm" icon={SkipForward} onClick={skip} disabled={live || stage === "done"}>Skip <Kbd>S</Kbd></Button>
+        <Button size="sm" icon={ArrowLeftRight} onClick={() => setSwitchingList(true)} disabled={live} title={live ? "Hang up first" : "Dial a different lead list"}>Switch list</Button>
         <Button size="sm" variant="danger" icon={Square} onClick={() => setConfirmEnd(true)}>End session <Kbd>E</Kbd></Button>
       </>}>
         <Tag>{Math.min(pos + 1, leads.length)} / {leads.length}</Tag>
@@ -415,12 +444,14 @@ export function SessionRunner({ id }: { id: string }) {
                       <span className="inline-flex items-center gap-1 tabular-nums"><Phone className="size-3.5 text-fg-3" />{fmtPhone(lead.phone)}</span>
                       {lead.email && <span className="text-fg-3">{lead.email}</span>}
                     </div>
-                    {from && (
-                      <div className="mt-1 flex items-center gap-1.5 text-xs text-fg-3">
-                        Calling from {lineLabel(from)}{session.from_mode === "local" ? " (local presence)" : ""}
-                        <HealthMeter health={lineHealth.find((h) => h.line === from)} />
-                      </div>
-                    )}
+                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-fg-3">
+                      Calling from
+                      <CallerSelect value={session.from_mode === "local" ? "local" : session.from_number ?? "local"} onChange={changeCaller}
+                        lines={lines} defaultLine={defaultLine} healthOf={(l) => lineHealth.find((h) => h.line === l)?.score} className="h-7 w-auto text-xs" />
+                      {from && <span className="font-medium text-fg">{session.from_mode === "local" ? `→ ${lineLabel(from)} for this lead` : ""}</span>}
+                      {from && <HealthMeter health={lineHealth.find((h) => h.line === from)} />}
+                      {live && <span className="text-fg-4">(changes apply from the next call)</span>}
+                    </div>
                     <div className="mt-2 flex items-center gap-1.5 text-xs text-fg-3">
                       Folder
                       <Select value={lead.folderId ?? folders.find((f) => f.system_key === "new")?.id ?? ""} className="h-7 w-auto text-xs"
@@ -495,11 +526,12 @@ export function SessionRunner({ id }: { id: string }) {
                     <Button size="sm" icon={Send} loading={sending} disabled={!templateId} onClick={sendTemplate}>Send</Button>
                   </div>
                   {stage === "ready" && waitMsg && <p className="mt-3 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-[13px] text-fg">{waitMsg}</p>}
-                  {stage === "ready" && (
-                    <Button variant="primary" icon={Phone} className="mt-3 w-full bg-success hover:bg-success hover:opacity-90" onClick={resume}>
-                      {calls.length ? "Resume dialing" : "Start dialing"} <Kbd>Enter</Kbd>
+                  {stage === "ready" && (<>
+                    <CallerBanner className="mt-3" choice={from ?? (session.from_mode === "local" ? "local" : session.from_number ?? "local")} defaultLine={defaultLine} />
+                    <Button variant="primary" icon={Phone} className="mt-2 w-full bg-success hover:bg-success hover:opacity-90" onClick={resume}>
+                      {calls.length ? "Resume dialing" : "Start dialing"}{from ? ` from ${fmtPhone(from)}` : ""} <Kbd>Enter</Kbd>
                     </Button>
-                  )}
+                  </>)}
                   {stage === "countdown" && (
                     <Button className="mt-3 w-full" icon={ChevronRight} onClick={() => goTo(pos + 1)}>Next lead now <Kbd>Enter</Kbd></Button>
                   )}
@@ -555,6 +587,10 @@ export function SessionRunner({ id }: { id: string }) {
       {booking && lead && (
         <BookMeetingDialog lead={lead} from={fromFor(lead)} onClose={() => setBooking(false)} onBooked={onBooked} />
       )}
+      {switchingList && (
+        <SwitchListDialog currentListId={session.list_id} initialCaller={session.from_mode === "local" ? "local" : session.from_number ?? "local"}
+          lines={lines} defaultLine={defaultLine} onClose={() => setSwitchingList(false)} onSwitch={switchList} />
+      )}
       {editing && lead && (
         <EditLeadDialog lead={lead} sessionId={id} onClose={() => setEditing(false)}
           onSaved={(patch) => setLeads((ls) => ls.map((x) => (x.id === lead.id ? { ...x, ...patch } : x)))} />
@@ -604,5 +640,42 @@ function LeadDetails({ details }: { details: Record<string, string> }) {
         })}
       </dl>
     </div>
+  );
+}
+
+/** Pick another lead list (and caller ID) to keep dialing on. */
+function SwitchListDialog({ currentListId, initialCaller, lines, defaultLine, onClose, onSwitch }: {
+  currentListId: string | null; initialCaller: CallerChoice; lines: string[]; defaultLine: string | null;
+  onClose: () => void; onSwitch: (listId: string, caller: CallerChoice) => Promise<unknown>;
+}) {
+  const [lists, setLists] = useState<{ id: string; name: string }[] | null>(null);
+  const [listId, setListId] = useState("");
+  const [caller, setCaller] = useState<CallerChoice>(initialCaller);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    createClient().from("lead_lists").select("id, name").is("archived_at", null).order("created_at", { ascending: false })
+      .then(({ data }) => setLists((data ?? []).filter((l) => l.id !== currentListId)));
+  }, [currentListId]);
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} size="sm" title="Switch lead list"
+      description="Ends this session (your stats are saved) and starts dialing the list you pick."
+      footer={<><Button onClick={onClose}>Cancel</Button>
+        <Button variant="primary" icon={Play} loading={busy} disabled={!listId}
+          onClick={async () => { setBusy(true); await onSwitch(listId, caller); setBusy(false); }}>Switch &amp; start</Button></>}>
+      <div className="space-y-3">
+        <label className="block text-xs text-fg-3">Lead list
+          {!lists ? <div className="py-2"><Spinner /></div> : (
+            <Select autoFocus value={listId} onChange={(e) => setListId(e.target.value)} className="mt-1">
+              <option value="">Pick a list…</option>
+              {lists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+            </Select>
+          )}
+        </label>
+        <label className="block text-xs text-fg-3">Call from
+          <CallerSelect value={caller} onChange={setCaller} lines={lines} defaultLine={defaultLine} className="mt-1" />
+        </label>
+        <CallerBanner choice={caller} defaultLine={defaultLine} />
+      </div>
+    </Dialog>
   );
 }
