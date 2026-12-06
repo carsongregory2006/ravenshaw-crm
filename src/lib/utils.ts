@@ -116,6 +116,11 @@ export function areaCode(phone?: string | null) {
   return (phone ?? "").replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "").slice(0, 3);
 }
 
+/** City or region for an area code, e.g. "514" → "Montreal". */
+export function areaCity(code: string) {
+  return AREA_CITY[code] ?? null;
+}
+
 /** Short name for one of our phone lines, e.g. "Toronto · (647) 691-4341". */
 export function lineLabel(phone?: string | null) {
   if (!phone) return "";

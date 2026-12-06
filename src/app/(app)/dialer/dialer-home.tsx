@@ -17,7 +17,7 @@ import { archiveListAction, assignListAction, renameListAction, resetListAction,
 import { useProfile } from "@/components/shell/profile-context";
 import { loadUsers, type UserOption } from "@/components/records/pickers";
 import { dispositionLabel } from "@/lib/dispositions";
-import { cn, contactLabel, fmtPhone, lineLabel } from "@/lib/utils";
+import { areaCity, areaCode, cn, contactLabel, fmtPhone, lineLabel } from "@/lib/utils";
 import type { LeadList, VoicemailDrop } from "@/lib/types";
 import { ContactsListDialog, LeadImportDialog, isCsv } from "./lead-import";
 import { VoicemailManager } from "./voicemails";
@@ -386,21 +386,50 @@ function LeadSheet({ list, onStart, starting, height = "60vh" }: { list: ListRow
     company: items.some((i) => i.contact?.company?.name), title: items.some((i) => i.contact?.title),
     email: items.some((i) => i.contact?.email), notes: items.some((i) => i.notes),
   }), [items]);
+  const recycled = list.source === "recycled";
+  // Recycled list: filter by the lead's area code.
+  const [area, setArea] = useState("");
+  useEffect(() => { setArea(""); }, [list.id]);
+  const areas = useMemo(() => {
+    if (!recycled) return [];
+    const n = new Map<string, number>();
+    for (const i of items) { const a = areaCode(i.contact?.phone); if (a.length === 3) n.set(a, (n.get(a) ?? 0) + 1); }
+    return [...n.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  }, [items, recycled]);
   const shown = useMemo(() => {
     const n = q.trim().toLowerCase();
-    if (!n) return items;
-    return items.filter((i) => [contactLabel(i.contact ?? {}), i.contact?.phone, i.contact?.email, i.contact?.company?.name, i.contact?.title, i.notes,
+    const byArea = area ? items.filter((i) => areaCode(i.contact?.phone) === area) : items;
+    if (!n) return byArea;
+    return byArea.filter((i) => [contactLabel(i.contact ?? {}), i.contact?.phone, i.contact?.email, i.contact?.company?.name, i.contact?.title, i.notes,
       ...Object.values(i.contact?.custom_fields ?? {}).map(cell)].some((s) => s?.toLowerCase().includes(n)));
-  }, [items, q]);
+  }, [items, q, area]);
   const rowNum = useMemo(() => new Map(items.map((i, n) => [i.contact_id, n + 1])), [items]);
   const dialable = (i: ItemRow) => !!i.contact?.phone && !i.contact.do_not_contact && !i.contact.phone_bad;
-  const recycled = list.source === "recycled";
+  /** Leads in the chosen area code that are due now (pending and past their call-again time). */
+  const areaReady = useMemo(() => {
+    if (!area) return [];
+    const now = new Date();
+    return items.filter((i) => areaCode(i.contact?.phone) === area && dialable(i) && i.status === "pending" && (!i.available_at || new Date(i.available_at) <= now))
+      .map((i) => i.contact_id);
+  }, [items, area]);
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search any column" className="h-7 w-64 text-xs" />
-        <span className="text-xs text-fg-3">{q ? `${shown.length} of ${items.length}` : `${items.length}`} leads{sel.size ? ` · ${sel.size} selected` : " · tick leads to dial only those"}</span>
-        <Button size="xs" variant="primary" icon={Play} className="ml-auto" loading={starting} disabled={!sel.size} onClick={() => onStart([...sel])}>Dial selected</Button>
+        {areas.length > 0 && (
+          <Select aria-label="Area code" value={area} onChange={(e) => { setArea(e.target.value); setSel(new Set()); }} className="h-7 w-48 text-xs">
+            <option value="">All area codes</option>
+            {areas.map(([a, n]) => <option key={a} value={a}>{a}{areaCity(a) ? ` · ${areaCity(a)}` : ""} ({n})</option>)}
+          </Select>
+        )}
+        <span className="text-xs text-fg-3">{q || area ? `${shown.length} of ${items.length}` : `${items.length}`} leads{sel.size ? ` · ${sel.size} selected` : " · tick leads to dial only those"}</span>
+        <div className="ml-auto flex items-center gap-2">
+          {area && (
+            <Button size="xs" icon={Play} loading={starting} disabled={!areaReady.length} onClick={() => onStart(areaReady)}
+              title="Dial every lead in this area code that's due now">Dial {area} · {areaReady.length} ready</Button>
+          )}
+          <Button size="xs" variant="primary" icon={Play} loading={starting} disabled={!sel.size} onClick={() => onStart([...sel])}>Dial selected</Button>
+        </div>
       </div>
       {loading ? <div className="flex justify-center py-8"><Spinner /></div> : !items.length ? <p className="py-6 text-center text-xs text-fg-3">This list has no leads.</p> : (
         <div className="overflow-auto rounded-md border border-border" style={{ maxHeight: height }}>
