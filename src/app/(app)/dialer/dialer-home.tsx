@@ -17,12 +17,13 @@ import { archiveListAction, assignListAction, renameListAction, resetListAction,
 import { useProfile } from "@/components/shell/profile-context";
 import { loadUsers, type UserOption } from "@/components/records/pickers";
 import { dispositionLabel } from "@/lib/dispositions";
-import { areaCity, areaCode, cn, contactLabel, fmtPhone, lineLabel } from "@/lib/utils";
+import { areaCity, areaCode, cn, contactLabel, fmtPhone } from "@/lib/utils";
 import type { LeadList, VoicemailDrop } from "@/lib/types";
 import { ContactsListDialog, LeadImportDialog, isCsv } from "./lead-import";
 import { VoicemailManager } from "./voicemails";
 import { CallerIdHealthCard, FoldersCard, useCallerIdHealth, useFolders } from "./folders";
 import { DialerSettingsPanel } from "./dialer-settings";
+import { CallerBanner, CallerSelect } from "./caller";
 
 type Counts = { total: number; pending: number; waiting: number; called: number; skipped: number };
 type ListRow = LeadList & Counts;
@@ -147,6 +148,11 @@ export function DialerHome() {
 
   const selected = lists.find((l) => l.id === listId);
 
+  /** Every quick "Dial" button asks first, so you see (and can change) the number before anything is dialed. */
+  type StartOpts = { listId: string | null; contactIds?: string[]; name?: string; label: string; count: number };
+  const [confirm, setConfirm] = useState<StartOpts | null>(null);
+  const ask = (o: StartOpts) => { setViewList(null); setConfirm(o); };
+
   return (
     <Page>
       <PageHeader icon={Zap} title="Power Dialer" actions={<>
@@ -168,7 +174,7 @@ export function DialerHome() {
         <ListPicker lists={lists} loading={loading} selectedId={listId} onSelect={setListId} onImport={() => setImportOpen(true)} onRename={setRenaming} canEdit={canEdit} assigneeName={nameOf} />
         {selected && (
           <Card title={<>Leads in {selected.name} <span className="font-normal text-fg-3">· {selected.pending} to call · {selected.called} called</span></>}>
-            <LeadSheet list={selected} starting={starting} height="420px" onStart={(ids) => start({ listId: selected.id, contactIds: ids })} />
+            <LeadSheet list={selected} starting={starting} height="420px" onStart={(ids) => ask({ listId: selected.id, contactIds: ids, label: selected.name, count: ids.length })} />
           </Card>
         )}
         <div className="grid gap-4 lg:grid-cols-[360px_1fr]">
@@ -180,12 +186,10 @@ export function DialerHome() {
                   {selected ? <div className="truncate font-medium">{selected.name} <span className="font-normal text-fg-3">· {selected.pending} to call</span></div>
                     : <div className="text-fg-3">Pick a list above</div>}
                 </div>
-                <Field label="Call from" hint={from === "local" ? "Uses your number closest to each lead's area code (falls back to your default)." : undefined}>
-                  <Select value={from} onChange={(e) => setFrom(e.target.value)}>
-                    <option value="local">Local presence (auto-match area code)</option>
-                    {lines.map((l) => <option key={l} value={l}>{lineLabel(l)}{l === defaultLine ? " (default)" : ""}{healthOf(l) ? ` · health ${healthOf(l)}/5` : ""}</option>)}
-                  </Select>
+                <Field label="Call from">
+                  <CallerSelect value={from} onChange={setFrom} lines={lines} defaultLine={defaultLine} healthOf={healthOf} />
                 </Field>
+                <CallerBanner choice={from} defaultLine={defaultLine} />
                 <Field label="Voicemail drop" hint="Plays when you press Left VM (key 2) during a call.">
                   <Select value={voicemailId} onChange={(e) => setVoicemailId(e.target.value)}>
                     <option value="">None (just log the outcome)</option>
@@ -207,7 +211,7 @@ export function DialerHome() {
               </div>
             </Card>
             <FoldersCard folders={folders} reload={reloadFolders} starting={starting}
-              onDial={(ids, name) => start({ listId: null, contactIds: ids, name })} />
+              onDial={(ids, name) => ask({ listId: null, contactIds: ids, name, label: name, count: ids.length })} />
             <CallerIdHealthCard rows={lineHealth} />
             <VoicemailManager voicemails={voicemails} onChanged={load} />
           </div>
@@ -241,7 +245,7 @@ export function DialerHome() {
                         )}
                         <td className="px-3 py-2 text-fg-3"><Time value={l.created_at} format="date" /></td>
                         <td className="px-3 py-2 text-right whitespace-nowrap">
-                          <Button size="xs" variant="ghost" icon={Play} disabled={!l.pending} onClick={() => { setListId(l.id); start({ listId: l.id }); }}>Dial</Button>
+                          <Button size="xs" variant="ghost" icon={Play} disabled={!l.pending} onClick={() => { setListId(l.id); ask({ listId: l.id, label: l.name, count: onlyPending ? l.pending : l.total }); }}>Dial</Button>
                           {canEdit(l) && <Button size="xs" variant="ghost" icon={Pencil} title="Rename list" onClick={() => setRenaming(l)} />}
                           <Button size="xs" variant="ghost" icon={RotateCcw} title="Put every lead back in the queue"
                             onClick={async () => { const r = await resetListAction(l.id); if (!r.ok) return toast.error(r.error); toast.success("List reset"); load(); }}>Reset</Button>
@@ -268,7 +272,20 @@ export function DialerHome() {
       <ContactsListDialog open={contactsOpen} onOpenChange={setContactsOpen} onDone={(id) => { load(); setListId(id); }} />
       {renaming && <RenameDialog list={renaming} onClose={() => setRenaming(null)} onSaved={() => { setRenaming(null); load(); }} />}
       {viewList && <ListDialog list={viewList} onClose={() => setViewList(null)} starting={starting}
-        onStart={(ids) => start({ listId: viewList.id, contactIds: ids })} />}
+        onStart={(ids) => ask({ listId: viewList.id, contactIds: ids, label: viewList.name, count: ids.length })} />}
+      {confirm && (
+        <Dialog open onOpenChange={(o) => !o && setConfirm(null)} size="sm" title="Start dialing?"
+          description={`${confirm.label} · ${confirm.count} lead${confirm.count === 1 ? "" : "s"}`}
+          footer={<><Button onClick={() => setConfirm(null)}>Cancel</Button>
+            <Button variant="primary" icon={Play} loading={starting} onClick={async () => { const o = confirm; await start(o); setConfirm(null); }}>Start dialing</Button></>}>
+          <div className="space-y-3">
+            <Field label="Call from">
+              <CallerSelect value={from} onChange={setFrom} lines={lines} defaultLine={defaultLine} healthOf={healthOf} />
+            </Field>
+            <CallerBanner choice={from} defaultLine={defaultLine} />
+          </div>
+        </Dialog>
+      )}
     </Page>
   );
 }

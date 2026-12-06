@@ -501,6 +501,23 @@ export async function setSessionPositionAction(id: string, position: number, ski
   });
 }
 
+/** Change which number a running session calls from. Applies from the next call. */
+export async function setSessionCallerAction(id: string, fromMode: "fixed" | "local", fromNumber: string | null) {
+  return safe(async () => {
+    await me();
+    const sb = await createClient();
+    const { data: s } = await sb.from("dial_sessions").select("ended_at").eq("id", id).maybeSingle();
+    if (!s) throw new Error("Session not found");
+    if (s.ended_at) throw new Error("This session has ended");
+    const { lines, defaultLine } = await ourLines();
+    const from = toE164(fromNumber) ?? defaultLine;
+    if (from && lines.length && !lines.includes(from)) throw new Error("Pick one of your Telnyx numbers");
+    const { error } = await sb.from("dial_sessions").update({ from_mode: fromMode, from_number: from }).eq("id", id);
+    if (error) throw new Error(error.message);
+    return { fromMode, fromNumber: from };
+  });
+}
+
 /** End the session: compute and save its summary. */
 export async function endSessionAction(id: string) {
   return safe(async () => {
