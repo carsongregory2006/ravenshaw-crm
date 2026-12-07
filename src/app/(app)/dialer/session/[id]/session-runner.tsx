@@ -26,7 +26,7 @@ import {
 } from "@/lib/actions/dialer";
 import { DISPOSITIONS, dispositionLabel } from "@/lib/dispositions";
 import { computeStats, fmtSecs, type CallLite, type DialStats } from "@/lib/dialer/stats";
-import { cn, fmtPhone, lineLabel, localLine } from "@/lib/utils";
+import { cn, fmtPhone, lineLabel, localLine, withTimeout } from "@/lib/utils";
 import type { DialSession, Template } from "@/lib/types";
 import { callingWindow, DEFAULT_DIALER_SETTINGS, type DialerSettings } from "@/lib/dialer/settings";
 import { EditLeadDialog } from "./edit-lead";
@@ -248,7 +248,7 @@ export function SessionRunner({ id }: { id: string }) {
 
   const pickOutcome = async (d: string) => {
     if (stage === "dialing") {
-      if (!p.meta?.dbId) return toast.error("Still connecting — try again in a second");
+      if (!p.meta?.dbId) return toast.error("Still connecting — wait a second, or press Hang up to cancel");
       if (d === "voicemail" && vm?.url && p.phase === "active") { await p.dropVoicemail(vm.url, vm.id); return; }
       await p.setOutcome(d);
       p.hangup();
@@ -339,12 +339,20 @@ export function SessionRunner({ id }: { id: string }) {
 
   const end = async () => {
     setEnding(true);
-    if (live) p.hangup();
-    if (lastCallId && notes.trim() && notes !== savedNotes) await updateCallAction(lastCallId, { notes: notes.trim() });
-    const r = await endSessionAction(id);
+    ended.current = true; // stop any in-flight dial from starting the next call
+    if (live || stage === "dialing") p.hangup();
+    let r: Awaited<ReturnType<typeof endSessionAction>>;
+    try {
+      if (lastCallId && notes.trim() && notes !== savedNotes) await withTimeout(updateCallAction(lastCallId, { notes: notes.trim() }), 10000).catch(() => {});
+      r = await withTimeout(endSessionAction(id), 15000, "The server didn't respond — reload the page and end the session again (your calls are saved)");
+    } catch (e) {
+      ended.current = false;
+      setEnding(false);
+      return toast.error(e instanceof Error ? e.message : "Couldn't end the session");
+    }
     setEnding(false);
     setConfirmEnd(false);
-    if (!r.ok) return toast.error(r.error);
+    if (!r.ok) { ended.current = false; return toast.error(r.error); }
     setSummary(r.data);
     setStage("ended");
   };

@@ -8,7 +8,7 @@ import type { Call as TelnyxCall, TelnyxRTC } from "@telnyx/webrtc";
 import { Button } from "@/components/ui/button";
 import { Input, Select, Switch, Textarea } from "@/components/ui/input";
 import { Avatar } from "@/components/ui/avatar";
-import { cn, fmtPhone, lineLabel, toE164 } from "@/lib/utils";
+import { cn, fmtPhone, lineLabel, toE164, withTimeout } from "@/lib/utils";
 import { DISPOSITIONS, dispositionLabel } from "@/lib/dispositions";
 import { incomingLineAction, logCallStartAction, lookupContactByPhoneAction, phoneLinesAction, updateCallAction } from "@/lib/actions/comms";
 import { fmtDuration } from "./calls";
@@ -84,6 +84,8 @@ export function DialerProvider({ children }: { children: React.ReactNode }) {
   const callRef = useRef<TelnyxCall | null>(null);
   const metaRef = useRef<Meta | null>(null);
   const finalized = useRef<Set<string>>(new Set());
+  /** Bumped on every dial / cancel, so a stale in-flight dial can tell it was abandoned. */
+  const attemptRef = useRef(0);
 
   const [status, setStatus] = useState<ClientStatus>("offline");
   const [online, setOnline] = useState(false);
@@ -199,7 +201,7 @@ export function DialerProvider({ children }: { children: React.ReactNode }) {
     if (readyPromise.current) return readyPromise.current;
     setStatus("connecting");
     readyPromise.current = (async () => {
-      const res = await fetch("/api/telnyx/token", { cache: "no-store" });
+      const res = await fetch("/api/telnyx/token", { cache: "no-store", signal: AbortSignal.timeout(10000) });
       const body = await res.json().catch(() => ({}));
       if (!res.ok) {
         setStatus(body.notConfigured ? "unavailable" : "error");
@@ -214,7 +216,16 @@ export function DialerProvider({ children }: { children: React.ReactNode }) {
         const timer = setTimeout(() => reject(new Error("Timed out connecting to Telnyx")), 15000);
         client.on("telnyx.ready", () => { clearTimeout(timer); resolve(); });
         client.on("telnyx.error", (e: unknown) => { clearTimeout(timer); reject(new Error((e as { error?: { message?: string } })?.error?.message || "Telnyx connection error")); });
-        client.on("telnyx.socket.close", () => { setStatus("offline"); clientRef.current = null; readyPromise.current = null; });
+        client.on("telnyx.socket.close", () => {
+          // Ignore a stale client closing after we've already replaced it.
+          if (clientRef.current && clientRef.current !== client) return;
+          setStatus("offline");
+          clientRef.current = null;
+          readyPromise.current = null;
+          // The socket died mid-call: Telnyx won't send a hangup event, so close the call out ourselves.
+          const c = callRef.current;
+          if (c) { toast.error("Lost the connection to the phone line — call ended"); finalize(c); }
+        });
         client.on("telnyx.notification", (n: { type: string; call?: TelnyxCall }) => {
           if (n.type === "callUpdate" && n.call) onCallUpdate(n.call);
         });
@@ -232,7 +243,7 @@ export function DialerProvider({ children }: { children: React.ReactNode }) {
       setStatus((s) => (s === "unavailable" ? s : "error"));
       throw e;
     }
-  }, [onCallUpdate]);
+  }, [onCallUpdate, finalize]);
 
   // Restore "online" preference so inbound calls ring in this browser.
   useEffect(() => {
@@ -264,21 +275,33 @@ export function DialerProvider({ children }: { children: React.ReactNode }) {
     const phone = toE164(t.phone);
     if (!phone) { toast.error("Invalid phone number"); return false; }
     setWrapup(null);
+    const attempt = ++attemptRef.current;
+    const cancelled = () => attemptRef.current !== attempt;
+    const bail = (msg?: string) => { if (msg) toast.error(msg); if (!cancelled()) { setPhase("idle"); updateMeta(null); } return false; };
     updateMeta({ dbId: null, contactId: t.contactId ?? null, name: t.name ?? null, phone, direction: "outbound", answeredAt: null, line: null, disposition: null });
     setPhase("connecting");
     let client: TelnyxRTC;
     try {
-      client = await ensureClient();
+      client = await withTimeout(ensureClient(), 20000, "Timed out connecting to the phone line");
     } catch {
-      setPhase("idle");
-      updateMeta(null);
+      return bail();
+    }
+    if (cancelled()) return false;
+    // The server picks the line: an explicit pick, else the line this contact last used, else the default.
+    let logged: Awaited<ReturnType<typeof logCallStartAction>>;
+    try {
+      logged = await withTimeout(logCallStartAction({
+        contactId: t.contactId, phone, direction: "outbound", ourNumber: opts.from ?? pickedRef.current, dialSessionId: opts.dialSessionId ?? null,
+      }), 15000, "The server didn't respond — check your connection and try again");
+    } catch (e) {
+      return bail(e instanceof Error ? e.message : "Call failed");
+    }
+    if (!logged.ok) return bail(logged.error);
+    if (cancelled()) {
+      // Hung up before the call was placed: close out the log row.
+      updateCallAction(logged.data.id, { status: "failed", ended: true }).catch(() => {});
       return false;
     }
-    // The server picks the line: an explicit pick, else the line this contact last used, else the default.
-    const logged = await logCallStartAction({
-      contactId: t.contactId, phone, direction: "outbound", ourNumber: opts.from ?? pickedRef.current, dialSessionId: opts.dialSessionId ?? null,
-    });
-    if (!logged.ok) { toast.error(logged.error); setPhase("idle"); updateMeta(null); return false; }
     const line = logged.data.ourNumber;
     updateMeta({ ...metaRef.current!, dbId: logged.data.id, contactId: logged.data.contactId, line });
     if (!t.name && logged.data.contactId) {
@@ -346,7 +369,27 @@ export function DialerProvider({ children }: { children: React.ReactNode }) {
       toast.error(e instanceof Error ? e.message : "Could not answer");
     }
   };
-  const hangup = () => { stopRingback(); callRef.current?.hangup().catch(() => {}); };
+  const hangup = () => {
+    stopRingback();
+    if (callRef.current) { callRef.current.hangup().catch(() => {}); return; }
+    // Still setting up (no Telnyx call yet): cancel the attempt so the UI never sticks on "Connecting…".
+    if (metaRef.current?.direction === "outbound") {
+      attemptRef.current++;
+      updateMeta(null);
+      setPhase("idle");
+    }
+  };
+
+  // Watchdog: a call stuck "Connecting…" for 30s is dead — end it instead of hanging forever.
+  useEffect(() => {
+    if (phase !== "connecting") return;
+    const t = setTimeout(() => {
+      toast.error("The call never connected — ended it");
+      const c = callRef.current;
+      if (c) { c.hangup().catch(() => {}); finalize(c); } else hangup();
+    }, 30000);
+    return () => clearTimeout(t);
+  }, [phase]); // eslint-disable-line react-hooks/exhaustive-deps
   const toggleMute = () => {
     const c = callRef.current;
     if (!c) return;

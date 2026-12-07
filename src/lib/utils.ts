@@ -6,6 +6,14 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/** Reject if `p` hasn't settled within `ms` (the underlying work keeps running; we just stop waiting). */
+export function withTimeout<T>(p: Promise<T>, ms: number, message = "Timed out"): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(message)), ms);
+    p.then((v) => { clearTimeout(t); resolve(v); }, (e) => { clearTimeout(t); reject(e); });
+  });
+}
+
 export function money(n: number | string | null | undefined, opts: { cents?: boolean; compact?: boolean } = {}) {
   const v = Number(n ?? 0);
   return new Intl.NumberFormat("en-CA", {
