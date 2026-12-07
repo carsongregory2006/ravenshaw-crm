@@ -56,3 +56,20 @@ export function callingWindow(phone: string | null | undefined, s: DialerSetting
   const city = tz.split("/")[1].replace("_", " ");
   return { allowed: !s.enabled || (minutes >= start && minutes < end), localTime, city, window: weekend ? `${s.weekendStart}–${s.weekendEnd}` : `${s.weekdayStart}–${s.weekdayEnd}` };
 }
+
+/** Gap between calls in a power-dialer session (seconds). 0 = dial the next lead the moment the outcome is in. */
+export const ADVANCE_DELAYS = [
+  { value: 0, label: "Instant" },
+  { value: 2, label: "2 sec" },
+  { value: 3, label: "3 sec" },
+  { value: 5, label: "5 sec" },
+  { value: 10, label: "10 sec" },
+] as const;
+const DELAY_KEY = "dialer.advanceDelay";
+/** Last gap the user picked (this browser), used for new sessions. */
+export function savedAdvanceDelay(fallback = 5): number {
+  try { const v = Number(localStorage.getItem(DELAY_KEY)); return localStorage.getItem(DELAY_KEY) != null && Number.isFinite(v) ? v : fallback; } catch { return fallback; }
+}
+export function saveAdvanceDelay(v: number) {
+  try { localStorage.setItem(DELAY_KEY, String(v)); } catch {}
+}

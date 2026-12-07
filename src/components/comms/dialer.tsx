@@ -61,6 +61,8 @@ interface Phone {
   press: (k: string) => void;
   setOutcome: (disposition: string) => Promise<void>;
   finishWrapup: (disposition: string | null, notes: string) => Promise<void>;
+  endWithOutcome: (disposition: string) => void;
+  savedTick: number;
 }
 
 const Ctx = createContext<Phone | null>(null);
@@ -96,6 +98,8 @@ export function DialerProvider({ children }: { children: React.ReactNode }) {
   const [showKeys, setShowKeys] = useState(false);
   const [now, setNow] = useState(Date.now());
   const [wrapup, setWrapup] = useState<Wrapup | null>(null);
+  /** Bumps each time a finished call's final save lands (so lists/stats can refresh). */
+  const [savedTick, setSavedTick] = useState(0);
   const [lines, setLines] = useState<string[]>([]);
   const [defaultLine, setDefaultLine] = useState<string | null>(null);
   // null = automatic: the line the contact last used, else the default line.
@@ -129,7 +133,12 @@ export function DialerProvider({ children }: { children: React.ReactNode }) {
     const durationSec = m.answeredAt ? Math.round((Date.now() - m.answeredAt) / 1000) : 0;
     const st = m.answeredAt ? "completed" : m.direction === "inbound" ? "missed" : "no_answer";
     const telnyxCallId = call.options?.telnyxSessionId || call.options?.telnyxCallControlId || null;
-    if (m.dbId) await updateCallAction(m.dbId, { status: st, durationSec, ended: true, telnyxCallId });
+    // Save in the background (status + outcome in one request) so the UI moves on instantly.
+    if (m.dbId) {
+      updateCallAction(m.dbId, { status: st, durationSec, ended: true, telnyxCallId, ...(m.disposition ? { disposition: m.disposition } : {}) })
+        .then((r) => { if (!r.ok) toast.error(`Call not saved: ${r.error}`); setSavedTick((n) => n + 1); })
+        .catch(() => toast.error("Call not saved — check your connection"));
+    }
     updateMeta(null);
     // Only ask for an outcome on calls we actually placed or picked up.
     if (m.dbId) {
@@ -371,7 +380,13 @@ export function DialerProvider({ children }: { children: React.ReactNode }) {
   };
   const hangup = () => {
     stopRingback();
-    if (callRef.current) { callRef.current.hangup().catch(() => {}); return; }
+    const c = callRef.current;
+    if (c) {
+      c.hangup().catch(() => {});
+      // If Telnyx never confirms the hang-up, close the call out ourselves so the dialer can't stall.
+      setTimeout(() => { if (callRef.current === c) finalize(c); }, 4000);
+      return;
+    }
     // Still setting up (no Telnyx call yet): cancel the attempt so the UI never sticks on "Connecting…".
     if (metaRef.current?.direction === "outbound") {
       attemptRef.current++;
@@ -419,13 +434,22 @@ export function DialerProvider({ children }: { children: React.ReactNode }) {
     else toast.success(`Outcome: ${dispositionLabel(disposition)}`);
   };
 
+  /** Power dialer: pick the outcome and hang up immediately. The outcome is saved with the call's final status in one request. */
+  const endWithOutcome = (disposition: string) => {
+    const m = metaRef.current;
+    if (m) updateMeta({ ...m, disposition });
+    hangup();
+  };
+
   /** After the call: save the outcome (and any notes) and go back to the dial pad. */
   const finishWrapup = async (disposition: string | null, notes: string) => {
     const w = wrapup;
     if (w && (disposition !== w.disposition || notes.trim())) {
-      const r = await updateCallAction(w.dbId, { ...(disposition !== w.disposition ? { disposition } : {}), ...(notes.trim() ? { notes: notes.trim() } : {}) });
-      if (!r.ok) { toast.error(r.error); return; }
-      toast.success(disposition ? `Logged: ${dispositionLabel(disposition)}` : "Call logged");
+      // Saved in the background so the next call isn't held up.
+      updateCallAction(w.dbId, { ...(disposition !== w.disposition ? { disposition } : {}), ...(notes.trim() ? { notes: notes.trim() } : {}) })
+        .then((r) => { if (!r.ok) toast.error(`Outcome not saved: ${r.error}`); setSavedTick((n) => n + 1); })
+        .catch(() => toast.error("Outcome not saved — check your connection"));
+      if (!pathname.startsWith("/dialer/session")) toast.success(disposition ? `Logged: ${dispositionLabel(disposition)}` : "Call logged");
     }
     setWrapup(null);
     setPhase("idle");
@@ -434,6 +458,7 @@ export function DialerProvider({ children }: { children: React.ReactNode }) {
   const value: Phone = {
     call, dropVoicemail, open, status, online, toggleOnline, phase, meta, wrapup, now, muted, showKeys, setShowKeys, number, setNumber,
     lines, defaultLine, pickedLine, pickLine, answer, hangup, toggleMute, toggleHold, press, setOutcome, finishWrapup,
+    endWithOutcome, savedTick,
   };
 
   return (

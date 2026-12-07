@@ -22,13 +22,13 @@ import { createClient } from "@/lib/supabase/client";
 import { phoneLinesAction, updateCallAction } from "@/lib/actions/comms";
 import {
   createCallbackTaskAction, endSessionAction, leadHistoryAction, loadSessionAction, markDncAction, moveToFolderAction, sendTemplateAction,
-  setSessionCallerAction, setSessionPositionAction, startSessionAction, voicemailUrlAction, type SessionLead,
+  setSessionCallerAction, setSessionDelayAction, setSessionPositionAction, startSessionAction, voicemailUrlAction, type SessionLead,
 } from "@/lib/actions/dialer";
 import { DISPOSITIONS, dispositionLabel } from "@/lib/dispositions";
 import { computeStats, fmtSecs, type CallLite, type DialStats } from "@/lib/dialer/stats";
 import { cn, fmtPhone, lineLabel, localLine, withTimeout } from "@/lib/utils";
 import type { DialSession, Template } from "@/lib/types";
-import { callingWindow, DEFAULT_DIALER_SETTINGS, type DialerSettings } from "@/lib/dialer/settings";
+import { ADVANCE_DELAYS, callingWindow, DEFAULT_DIALER_SETTINGS, saveAdvanceDelay, type DialerSettings } from "@/lib/dialer/settings";
 import { EditLeadDialog } from "./edit-lead";
 import { prettyKey } from "@/lib/csv-mapping";
 import { BookMeetingDialog } from "./book-meeting";
@@ -138,6 +138,8 @@ export function SessionRunner({ id }: { id: string }) {
 
   // ── Dialing ──
   const ended = useRef(false);
+  /** Last position we advanced from, so a double press / re-run countdown can't skip a lead. */
+  const advancedFrom = useRef(-1);
   useEffect(() => { ended.current = stage === "ended"; }, [stage]);
   const dial = useCallback(async (index: number) => {
     if (!session || ended.current) return;
@@ -180,41 +182,42 @@ export function SessionRunner({ id }: { id: string }) {
     setNotes(""); setSavedNotes(""); setLastCallId(null); setLastOutcome(null); setCallbackAt(tomorrowAt10());
     setStage("dialing");
     const ok = await p.call({ phone: l.phone!, contactId: l.id, name: l.name }, { from: fromFor(l), dialSessionId: id, stay: true });
+    advancedFrom.current = -1;
     if (!ok) { setStage("ready"); setPaused(true); }
   }, [session, leads, p, fromFor, id, settings.callingHours]);
 
-  const advancing = useRef(false);
-  const goTo = useCallback(async (next: number, skipId?: string | null) => {
-    if (advancing.current) return;
-    advancing.current = true;
-    try {
-      // Notes typed after the outcome was saved still belong on that call.
-      if (lastCallId && notes.trim() && notes !== savedNotes) await updateCallAction(lastCallId, { notes: notes.trim() });
-      setPos(next);
-      const r = await setSessionPositionAction(id, next, skipId ?? null);
-      if (!r.ok) toast.error(r.error);
-    } finally {
-      advancing.current = false;
+  const goTo = useCallback((next: number, skipId?: string | null) => {
+    if (advancedFrom.current === pos) return;
+    advancedFrom.current = pos;
+    // Notes typed after the outcome was saved still belong on that call (saved in the background).
+    if (lastCallId && notes.trim() && notes !== savedNotes) {
+      updateCallAction(lastCallId, { notes: notes.trim() }).then((r) => { if (!r.ok) toast.error(`Notes not saved: ${r.error}`); });
     }
-    if (next >= leads.length) { setStage("done"); return; }
-    if (paused) { setStage("ready"); setNotes(""); return; }
-    dial(next);
-  }, [lastCallId, notes, savedNotes, id, leads.length, paused, dial]);
+    setPos(next);
+    if (next >= leads.length) setStage("done");
+    else if (paused) { setStage("ready"); setNotes(""); }
+    // Leave "countdown" right away so the countdown effect can't fire again; dial() sets the final stage.
+    // Dial first: the position save below then queues behind the call log instead of in front of it.
+    else { setStage("dialing"); dial(next); }
+    setSessionPositionAction(id, next, skipId ?? null).then((r) => { if (!r.ok) toast.error(r.error); });
+  }, [pos, lastCallId, notes, savedNotes, id, leads.length, paused, dial]);
 
   /** Outcome saved (and call over): callback form or countdown to the next lead. */
   const afterOutcome = useCallback((disposition: string) => {
     setLastOutcome(disposition);
     setLeads((ls) => ls.map((x, i) => (i === pos ? { ...x, lastOutcome: disposition, phoneBad: x.phoneBad || disposition === "bad_number" } : x)));
-    reloadCalls();
-    if (lead) { refreshLead(lead.id); reloadFolders(); }
-    if (disposition === "callback") { setStage("callback"); return; }
+    // Stats refresh when the save lands (savedTick). Only refresh this lead's history if we're staying on it.
+    if (disposition === "callback") { if (lead) refreshLead(lead.id); setStage("callback"); return; }
     setCountdown(session?.advance_delay_sec ?? 5);
     setStage("countdown");
-  }, [pos, reloadCalls, lead, session?.advance_delay_sec, refreshLead, reloadFolders]);
+  }, [pos, lead, session?.advance_delay_sec, refreshLead]);
+
+  // A call's final save landed: refresh the session stats (direct DB read, doesn't queue behind dialer requests).
+  useEffect(() => { if (p.savedTick) reloadCalls(); }, [p.savedTick, reloadCalls]);
 
   const finish = useCallback(async (disposition: string) => {
     const callId = p.wrapup?.dbId ?? null;
-    await p.finishWrapup(disposition, notes);
+    await p.finishWrapup(disposition, notes); // returns immediately; the save runs in the background
     setLastCallId(callId);
     setSavedNotes(notes);
     afterOutcome(disposition);
@@ -250,8 +253,7 @@ export function SessionRunner({ id }: { id: string }) {
     if (stage === "dialing") {
       if (!p.meta?.dbId) return toast.error("Still connecting — wait a second, or press Hang up to cancel");
       if (d === "voicemail" && vm?.url && p.phase === "active") { await p.dropVoicemail(vm.url, vm.id); return; }
-      await p.setOutcome(d);
-      p.hangup();
+      p.endWithOutcome(d);
       return;
     }
     if (stage === "wrapup") return finish(d);
@@ -314,6 +316,17 @@ export function SessionRunner({ id }: { id: string }) {
     if (!r.ok) return toast.error(r.error);
     toast.success(r.data.channel === "sms" ? "Text sent" : "Email sent");
   };
+  /** Change the gap between calls mid-session. Applies to the next countdown (or the current one). */
+  const changeDelay = async (sec: number) => {
+    if (!session) return;
+    const prev = session.advance_delay_sec;
+    setSession({ ...session, advance_delay_sec: sec });
+    saveAdvanceDelay(sec);
+    if (stage === "countdown") setCountdown((c) => Math.min(c, sec));
+    const r = await setSessionDelayAction(id, sec);
+    if (!r.ok) { setSession((s) => (s ? { ...s, advance_delay_sec: prev } : s)); toast.error(r.error); }
+  };
+
   /** Change the caller ID mid-session. Takes effect from the next call. */
   const changeCaller = async (v: CallerChoice) => {
     if (!session) return;
@@ -409,6 +422,13 @@ export function SessionRunner({ id }: { id: string }) {
       <PageHeader icon={Zap} title={session.name ?? "Dialing session"} actions={<>
         <StatusLine />
         <span className="mx-2 h-4 w-px bg-border" />
+        <label className="flex items-center gap-1.5 text-xs text-fg-3" title="Time between calls after you pick an outcome">
+          Next call
+          <Select value={session.advance_delay_sec} onChange={(e) => changeDelay(Number(e.target.value))} className="h-8 w-auto text-xs">
+            {!ADVANCE_DELAYS.some((d) => d.value === session.advance_delay_sec) && <option value={session.advance_delay_sec}>{session.advance_delay_sec} sec</option>}
+            {ADVANCE_DELAYS.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
+          </Select>
+        </label>
         <Button size="sm" icon={paused ? Play : Pause} onClick={paused ? resume : togglePause}>{paused ? "Resume" : "Pause"} <Kbd>P</Kbd></Button>
         <Button size="sm" icon={SkipForward} onClick={skip} disabled={live || stage === "done"}>Skip <Kbd>S</Kbd></Button>
         <Button size="sm" icon={ArrowLeftRight} onClick={() => setSwitchingList(true)} disabled={live} title={live ? "Hang up first" : "Dial a different lead list"}>Switch list</Button>

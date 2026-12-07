@@ -1,5 +1,6 @@
 "use server";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { safe } from "@/lib/actions/util";
@@ -226,43 +227,47 @@ export async function updateCallAction(id: string, patch: {
     if (patch.ended && !call.ended_at) upd.ended_at = new Date().toISOString();
     if (patch.disposition && !DISPOSITION_VALUES.includes(patch.disposition)) throw new Error("Unknown call outcome");
     const admin = createAdminClient();
-    await admin.from("calls").update(upd).eq("id", id);
+    const { error: updErr } = await admin.from("calls").update(upd).eq("id", id);
+    if (updErr) throw new Error(updErr.message);
 
-    if (patch.ended && !call.ended_at && call.contact_id) {
-      const mins = patch.durationSec ? `${Math.floor(patch.durationSec / 60)}m ${patch.durationSec % 60}s` : "not connected";
-      await logActivity({
-        type: "call", contact_id: call.contact_id, actor_id: uid,
-        title: `${call.direction === "inbound" ? "Inbound" : "Outbound"} call · ${mins}`,
-        metadata: { call_id: id, status: patch.status ?? call.status },
-      });
-      await admin.from("contacts").update({ last_contacted_at: new Date().toISOString() }).eq("id", call.contact_id);
-      // A real conversation files them under Contacted (outcomes below can move them further).
-      if ((patch.durationSec ?? 0) >= 15) await fileContact(call.contact_id, "contacted");
-    }
-    const outcomeChanged = !!patch.disposition && patch.disposition !== call.disposition;
-    if ((outcomeChanged || patch.notes) && call.contact_id && !patch.ended) {
-      await logActivity({
-        type: "call", contact_id: call.contact_id, actor_id: uid,
-        title: outcomeChanged ? `Call outcome: ${dispositionLabel(patch.disposition)}` : "Call notes",
-        body: patch.notes ?? null, metadata: { call_id: id, disposition: patch.disposition ?? call.disposition },
-      });
-    }
-    if (outcomeChanged && call.contact_id) await fileContactForOutcome(call.contact_id, patch.disposition!);
-    // Power dialer: keep the lead list in step with the outcome.
-    if (outcomeChanged && call.dial_session_id && call.contact_id) {
-      const { data: sess } = await admin.from("dial_sessions").select("list_id").eq("id", call.dial_session_id).maybeSingle();
-      if (sess?.list_id) {
-        await admin.from("lead_list_items").update({ status: "called", last_outcome: patch.disposition, last_called_at: call.started_at })
-          .eq("list_id", sess.list_id).eq("contact_id", call.contact_id);
+    // Everything below is bookkeeping: run it after the response so the dialer isn't held up
+    // (server actions run one at a time, so a slow one delays the next call).
+    after(async () => { try {
+      if (patch.ended && !call.ended_at && call.contact_id) {
+        const mins = patch.durationSec ? `${Math.floor(patch.durationSec / 60)}m ${patch.durationSec % 60}s` : "not connected";
+        await logActivity({
+          type: "call", contact_id: call.contact_id, actor_id: uid,
+          title: `${call.direction === "inbound" ? "Inbound" : "Outbound"} call · ${mins}`,
+          metadata: { call_id: id, status: patch.status ?? call.status },
+        });
+        await admin.from("contacts").update({ last_contacted_at: new Date().toISOString() }).eq("id", call.contact_id);
+        // A real conversation files them under Contacted (outcomes below can move them further).
+        if ((patch.durationSec ?? 0) >= 15) await fileContact(call.contact_id, "contacted");
       }
-    }
-    // After the session-list update above, so a Recycled-list session re-queues the lead.
-    if (outcomeChanged && call.contact_id && call.direction === "outbound") await recycleForOutcome(call.contact_id, patch.disposition!, call.user_id ?? uid);
-    if (outcomeChanged && patch.disposition === "bad_number" && call.contact_id) {
-      await admin.from("contacts").update({ phone_bad: true, phone_bad_at: new Date().toISOString() }).eq("id", call.contact_id);
-      await logActivity({ type: "system", contact_id: call.contact_id, actor_id: uid, title: "Phone number flagged as bad", metadata: { call_id: id } });
-    }
-    if (call.contact_id) revalidatePath(`/contacts/${call.contact_id}`);
+      const outcomeChanged = !!patch.disposition && patch.disposition !== call.disposition;
+      if ((outcomeChanged || patch.notes) && call.contact_id && !patch.ended) {
+        await logActivity({
+          type: "call", contact_id: call.contact_id, actor_id: uid,
+          title: outcomeChanged ? `Call outcome: ${dispositionLabel(patch.disposition)}` : "Call notes",
+          body: patch.notes ?? null, metadata: { call_id: id, disposition: patch.disposition ?? call.disposition },
+        });
+      }
+      if (outcomeChanged && call.contact_id) await fileContactForOutcome(call.contact_id, patch.disposition!);
+      // Power dialer: keep the lead list in step with the outcome.
+      if (outcomeChanged && call.dial_session_id && call.contact_id) {
+        const { data: sess } = await admin.from("dial_sessions").select("list_id").eq("id", call.dial_session_id).maybeSingle();
+        if (sess?.list_id) {
+          await admin.from("lead_list_items").update({ status: "called", last_outcome: patch.disposition, last_called_at: call.started_at })
+            .eq("list_id", sess.list_id).eq("contact_id", call.contact_id);
+        }
+      }
+      // After the session-list update above, so a Recycled-list session re-queues the lead.
+      if (outcomeChanged && call.contact_id && call.direction === "outbound") await recycleForOutcome(call.contact_id, patch.disposition!, call.user_id ?? uid);
+      if (outcomeChanged && patch.disposition === "bad_number" && call.contact_id) {
+        await admin.from("contacts").update({ phone_bad: true, phone_bad_at: new Date().toISOString() }).eq("id", call.contact_id);
+        await logActivity({ type: "system", contact_id: call.contact_id, actor_id: uid, title: "Phone number flagged as bad", metadata: { call_id: id } });
+      }
+    } catch (e) { console.error("updateCallAction bookkeeping failed", id, e); } });
     return null;
   });
 }

@@ -518,6 +518,19 @@ export async function setSessionCallerAction(id: string, fromMode: "fixed" | "lo
   });
 }
 
+/** Change the gap between calls mid-session. */
+export async function setSessionDelayAction(id: string, seconds: number) {
+  return safe(async () => {
+    await me();
+    const sec = Math.min(30, Math.max(0, Math.round(seconds)));
+    const sb = await createClient();
+    const { error, count } = await sb.from("dial_sessions").update({ advance_delay_sec: sec }, { count: "exact" }).eq("id", id).is("ended_at", null);
+    if (error) throw new Error(error.message);
+    if (!count) throw new Error("This session has ended");
+    return sec;
+  });
+}
+
 /** End the session: compute and save its summary. */
 export async function endSessionAction(id: string) {
   return safe(async () => {
