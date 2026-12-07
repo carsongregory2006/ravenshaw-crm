@@ -8,6 +8,7 @@ import { Page, PageBody, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
 import { Card, EmptyState, Spinner } from "@/components/ui/misc";
 import { Checkbox, Field, Input, Select, Switch } from "@/components/ui/input";
+import { ADVANCE_DELAYS, saveAdvanceDelay, savedAdvanceDelay } from "@/lib/dialer/settings";
 import { Tag } from "@/components/ui/badge";
 import { Dialog } from "@/components/ui/dialog";
 import { Time } from "@/components/ui/time";
@@ -65,7 +66,9 @@ export function DialerHome() {
   const [voicemailId, setVoicemailId] = useState("");
   const [onlyPending, setOnlyPending] = useState(true);
   const [threshold, setThreshold] = useState(30);
-  const [delay, setDelay] = useState(5);
+  const [delay, setDelayState] = useState(5);
+  useEffect(() => { setDelayState(savedAdvanceDelay()); }, []);
+  const setDelay = (v: number) => { setDelayState(v); saveAdvanceDelay(v); };
   const [starting, setStarting] = useState(false);
   const [tab, setTab] = useState<"dialer" | "settings">("dialer");
 
@@ -198,7 +201,7 @@ export function DialerHome() {
                 </Field>
                 <div className="grid grid-cols-2 gap-2">
                   <Field label="Conversation ≥ (sec)"><Input type="number" min={5} value={threshold} onChange={(e) => setThreshold(Number(e.target.value))} /></Field>
-                  <Field label="Auto-advance after (sec)"><Input type="number" min={0} max={30} value={delay} onChange={(e) => setDelay(Number(e.target.value))} /></Field>
+                  <Field label="Time between calls"><Select value={delay} onChange={(e) => setDelay(Number(e.target.value))}>{ADVANCE_DELAYS.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}</Select></Field>
                 </div>
                 <label className="flex items-center justify-between text-[13px]">
                   Only leads not called yet
