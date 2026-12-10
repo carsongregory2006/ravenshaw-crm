@@ -10,6 +10,7 @@ import { RangePicker } from "@/components/analytics/range-picker";
 import { SyncMercuryButton } from "@/components/analytics/sync-mercury";
 import { ExpensesView, type ExpenseItem, type TxnItem } from "@/components/analytics/expenses-view";
 import { contactLabel } from "@/lib/utils";
+import { materializeRecurringExpenses } from "@/lib/recurring-expenses";
 
 export const metadata = { title: "Expenses" };
 
@@ -18,6 +19,8 @@ export default async function ExpensesPage({ searchParams }: { searchParams: Pro
   await requireStaff();
   const range = resolveRange({ range: sp.range ?? "this_month", from: sp.from, to: sp.to });
   const sb = await createClient();
+  // Make sure this month's recurring expenses exist (the cron does this too).
+  await materializeRecurringExpenses(sb).catch((e) => console.error("recurring expenses", e));
   const d = (x: Date) => format(x, "yyyy-MM-dd");
 
   const [{ data: expenses }, { data: rules }, { data: txns }, { data: clients }] = await Promise.all([

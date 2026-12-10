@@ -9,6 +9,7 @@ import { loadDataset } from "@/lib/metrics/load";
 import { resolveRange } from "@/lib/metrics/range";
 import { businessSnapshot } from "@/lib/metrics/snapshot";
 import type { PlClass } from "@/lib/types";
+import { materializeRecurringExpenses } from "@/lib/recurring-expenses";
 
 async function staff() {
   const p = await getProfile();
@@ -120,6 +121,7 @@ export async function createExpense(e: ExpenseInput) {
     const p = await staff();
     const sb = await createClient();
     check(await sb.from("expenses").insert({ ...cleanExpense(e), created_by: p.id }));
+    if (e.recurring) await materializeRecurringExpenses(sb);
     revalidatePath("/finance", "layout");
   });
 }
@@ -128,7 +130,15 @@ export async function updateExpense(id: string, e: ExpenseInput) {
   return safe(async () => {
     await staff();
     const sb = await createClient();
-    check(await sb.from("expenses").update(cleanExpense(e)).eq("id", id));
+    const row = cleanExpense(e);
+    const { data: cur } = await sb.from("expenses").select("recurring, recurring_source_id").eq("id", id).single();
+    check(await sb.from("expenses").update(row).eq("id", id));
+    // Ticking/unticking "Recurring" on any month applies to the whole series, so it stops (or restarts) cleanly.
+    if (cur && cur.recurring !== row.recurring) {
+      const root = cur.recurring_source_id ?? id;
+      check(await sb.from("expenses").update({ recurring: row.recurring }).or(`id.eq.${root},recurring_source_id.eq.${root}`));
+    }
+    if (row.recurring) await materializeRecurringExpenses(sb);
     revalidatePath("/finance", "layout");
   });
 }
@@ -138,6 +148,14 @@ export async function deleteExpenses(ids: string[]) {
     await staff();
     if (!ids.length) return;
     const sb = await createClient();
+    // Deleting the first month of a recurring series: hand the series to its next remaining month.
+    const { data: orphans } = await sb.from("expenses").select("id, date, recurring_source_id").in("recurring_source_id", ids).order("date");
+    const kept = (orphans ?? []).filter((o) => !ids.includes(o.id));
+    for (const root of new Set(kept.map((o) => o.recurring_source_id as string))) {
+      const [heir, ...rest] = kept.filter((o) => o.recurring_source_id === root);
+      check(await sb.from("expenses").update({ recurring_source_id: null }).eq("id", heir.id));
+      if (rest.length) check(await sb.from("expenses").update({ recurring_source_id: heir.id }).in("id", rest.map((r) => r.id)));
+    }
     check(await sb.from("expenses").delete().in("id", ids));
     revalidatePath("/finance", "layout");
   });
