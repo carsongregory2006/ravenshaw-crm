@@ -128,6 +128,7 @@ export interface Deal {
   amount_recurring: number;
   term_months: number | null;
   expected_close_date: string | null;
+  appointment_at?: string | null;
   closed_at: string | null;
   lost_reason: string | null;
   source: string | null;

@@ -8,6 +8,7 @@ import { syncCalendly } from "@/lib/calendly-sync";
 import { integrations } from "@/lib/env";
 import { dailyReminderTick } from "@/lib/daily";
 import { sendEmail } from "@/lib/integrations/resend";
+import { materializeRecurringExpenses } from "@/lib/recurring-expenses";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -28,6 +29,8 @@ async function tick(req: NextRequest) {
     ["reminders", () => dueReminders()],
     ["daily", () => dailyReminderTick(createAdminClient(), (to, subject, text) => sendEmail({ to, subject, text }))],
   ];
+  // Monthly recurring expenses: hourly is plenty.
+  if (new Date().getMinutes() === 17) jobs.push(["recurring_expenses", () => materializeRecurringExpenses(createAdminClient())]);
   // Google sync is heavier; run every 5 minutes.
   if (new Date().getMinutes() % 5 === 0) jobs.push(["google", () => syncAllGoogleCalendars()]);
   // Calendly bookings by polling (its webhooks need a paid plan); offset from the Google sync.

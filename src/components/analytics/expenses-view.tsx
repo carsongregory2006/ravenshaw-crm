@@ -1,7 +1,7 @@
 "use client";
 import { useMemo, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
-import { EyeOff, Eye, Pencil, Plus, Tags, Trash2, Wand2, Search } from "lucide-react";
+import { EyeOff, Eye, Pencil, Plus, Repeat, Tags, Trash2, Wand2, Search } from "lucide-react";
 import { toast } from "sonner";
 import { Tabs } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
@@ -17,7 +17,7 @@ import { fmtDate, money } from "@/lib/utils";
 import { CsvButton } from "./csv";
 import type { ActionResult } from "@/lib/actions/util";
 
-export interface ExpenseItem { id: string; date: string; amount: number; vendor: string | null; description: string | null; pl_class: string; category: string | null; recurring: boolean; client_id: string | null; mercury_transaction_id: string | null; client_name?: string | null }
+export interface ExpenseItem { id: string; date: string; amount: number; vendor: string | null; description: string | null; pl_class: string; category: string | null; recurring: boolean; recurring_source_id?: string | null; client_id: string | null; mercury_transaction_id: string | null; client_name?: string | null }
 export interface RuleItem { id: string; match: string; pl_class: string; category: string | null }
 export interface TxnItem { id: string; amount: number; counterparty_name: string | null; bank_description: string | null; posted_at: string | null; created_at: string | null; pl_class: string | null; category: string | null; matched_invoice_id: string | null; ignored: boolean; kind: string | null; status: string | null }
 
@@ -84,15 +84,26 @@ const blankExpense = () => ({ date: new Date().toISOString().slice(0, 10), amoun
 function ExpensesTab({ rows, clients }: { rows: ExpenseItem[]; clients: { id: string; name: string }[] }) {
   const { pending, run } = useRun();
   const [cls, setCls] = useState("");
+  const [recOnly, setRecOnly] = useState(false);
   const [q, setQ] = useState("");
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [form, setForm] = useState<(ReturnType<typeof blankExpense> & { id?: string }) | null>(null);
   const [bulk, setBulk] = useState(false);
 
   const filtered = useMemo(() => rows.filter((r) =>
-    (!cls || r.pl_class === cls) &&
-    (!q || [r.vendor, r.description, r.category].some((v) => v?.toLowerCase().includes(q.toLowerCase())))), [rows, cls, q]);
+    (!cls || r.pl_class === cls) && (!recOnly || r.recurring) &&
+    (!q || [r.vendor, r.description, r.category].some((v) => v?.toLowerCase().includes(q.toLowerCase())))), [rows, cls, q, recOnly]);
   const total = filtered.reduce((s, r) => s + r.amount, 0);
+  // Current monthly run-rate: the latest month of each recurring series in view.
+  const monthly = useMemo(() => {
+    const latest = new Map<string, ExpenseItem>();
+    for (const r of rows) if (r.recurring) {
+      const k = r.recurring_source_id ?? r.id;
+      const cur = latest.get(k);
+      if (!cur || r.date > cur.date) latest.set(k, r);
+    }
+    return [...latest.values()].reduce((s, r) => s + r.amount, 0);
+  }, [rows]);
 
   const save = () => {
     if (!form) return;
@@ -109,14 +120,16 @@ function ExpensesTab({ rows, clients }: { rows: ExpenseItem[]; clients: { id: st
           <Input className="pl-7" placeholder="Search vendor, description…" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
         <div className="w-44"><PlSelect value={cls} onChange={setCls} allowAll /></div>
-        <span className="text-xs text-fg-3">{filtered.length} expenses · <b className="text-fg">{money(total, { cents: true })}</b></span>
+        <Button size="sm" icon={Repeat} variant={recOnly ? "tertiary" : "ghost"} onClick={() => setRecOnly((v) => !v)}>Recurring</Button>
+        <span className="text-xs text-fg-3">{filtered.length} expenses · <b className="text-fg">{money(total, { cents: true })}</b>
+          {monthly > 0 && <> · recurring <b className="text-fg">{money(monthly, { cents: true })}/mo</b></>}</span>
         <div className="ml-auto flex items-center gap-1.5">
           {sel.size > 0 && <>
             <span className="text-xs text-fg-3">{sel.size} selected</span>
             <Button size="sm" icon={Tags} onClick={() => setBulk(true)}>Recategorize</Button>
             <Button size="sm" icon={Trash2} variant="ghost" onClick={() => confirm(`Delete ${sel.size} expense(s)?`) && run(() => deleteExpenses([...sel]), "Deleted", () => setSel(new Set()))}>Delete</Button>
           </>}
-          <CsvButton filename="expenses" rows={filtered.map(({ id, client_id, mercury_transaction_id, ...r }) => r)} />
+          <CsvButton filename="expenses" rows={filtered.map(({ id, client_id, mercury_transaction_id, recurring_source_id, ...r }) => r)} />
           <Button size="sm" variant="primary" icon={Plus} onClick={() => setForm(blankExpense())}>Add expense</Button>
         </div>
       </div>
@@ -125,7 +138,7 @@ function ExpensesTab({ rows, clients }: { rows: ExpenseItem[]; clients: { id: st
         empty={<EmptyState icon={Tags} title="No expenses in this period" description="Add expenses manually or sync Mercury and categorize bank transactions." />}
         columns={[
           { id: "date", header: "Date", width: 110, sortValue: (r) => r.date, cell: (r) => fmtDate(r.date) },
-          { id: "vendor", header: "Vendor", sortValue: (r) => r.vendor ?? "", cell: (r) => r.vendor ?? "—" },
+          { id: "vendor", header: "Vendor", sortValue: (r) => r.vendor ?? "", cell: (r) => <span className="inline-flex items-center gap-1.5">{r.vendor ?? "—"}{r.recurring && <Tag color="purple">Monthly</Tag>}</span> },
           { id: "desc", header: "Description", cell: (r) => <span className="text-fg-2">{r.description ?? ""}</span> },
           { id: "class", header: "P&L class", width: 130, sortValue: (r) => r.pl_class, cell: (r) => <PlTag v={r.pl_class} /> },
           { id: "cat", header: "Category", sortValue: (r) => r.category ?? "", cell: (r) => r.category ?? "—" },
@@ -154,7 +167,7 @@ function ExpensesTab({ rows, clients }: { rows: ExpenseItem[]; clients: { id: st
               </Select>
             </Field>
             <Field label="Description" className="col-span-2"><Textarea className="min-h-14" value={form.description} onChange={(e) => set("description", e.target.value)} /></Field>
-            <label className="col-span-2 flex items-center gap-2 text-[13px]"><Checkbox checked={form.recurring} onChange={(e) => set("recurring", e.target.checked)} /> Recurring monthly expense</label>
+            <label className="col-span-2 flex items-center gap-2 text-[13px]"><Checkbox checked={form.recurring} onChange={(e) => set("recurring", e.target.checked)} /> Recurring monthly expense <span className="text-xs text-fg-3">— added again every month on the same day until you untick this</span></label>
           </div>
         )}
       </Dialog>
