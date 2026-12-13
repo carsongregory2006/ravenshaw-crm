@@ -4,7 +4,11 @@ import { createClient } from "@/lib/supabase/server";
 import { safe } from "@/lib/actions/util";
 import { createContact, createDeal, moveDealStage } from "@/lib/actions/crm";
 import { sendTemplateAction } from "@/lib/actions/dialer";
-import { ensureWarm, stageId } from "@/lib/warm";
+import { ensureWarm, markBooked, stageId } from "@/lib/warm";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { gcal, type GEvent } from "@/lib/integrations/google";
+import { fromGoogle } from "@/lib/calendar/google-sync";
+import type { CalendarRow } from "@/lib/types";
 import { endOfTodayToronto, torontoMidnight, torontoWeekStart } from "@/lib/warm-cadence";
 import { logActivity } from "@/lib/activity";
 import { contactLabel, toE164 } from "@/lib/utils";
@@ -231,5 +235,66 @@ export async function followUpCountAction() {
       for (const t of data ?? []) due.add(t.contact_id as string);
     }
     return due.size;
+  });
+}
+
+export interface GoogleBookInput {
+  contactId: string; dealId?: string | null; startAt: string; durationMin: number;
+  title: string; notes?: string | null; invite: boolean; meet: boolean;
+}
+
+/** Your Google calendar to book into: the primary one (named after your Google email), else the first visible one. */
+async function myGoogleCalendar(userId: string) {
+  const db = createAdminClient();
+  const [{ data: cals }, { data: acct }] = await Promise.all([
+    db.from("calendars").select("*").eq("owner_id", userId).eq("source", "google").not("google_calendar_id", "is", null),
+    db.from("google_accounts").select("email").eq("user_id", userId).maybeSingle(),
+  ]);
+  const list = (cals ?? []) as CalendarRow[];
+  const cal = list.find((c) => acct?.email && c.google_calendar_id === acct.email) ?? list.find((c) => c.is_visible) ?? list[0];
+  if (!cal) throw new Error("Connect Google Calendar first (Calendar → Settings)");
+  return cal;
+}
+
+/** Book a meeting in Google Calendar (with invite + Meet link if wanted) and move the lead to Booked. */
+export async function bookGoogleMeetingAction(input: GoogleBookInput) {
+  return safe(async () => {
+    const p = await me();
+    const sb = await createClient();
+    const { data: c } = await sb.from("contacts").select("id, first_name, last_name, email, phone").eq("id", input.contactId).maybeSingle();
+    if (!c) throw new Error("Contact not found");
+    const start = new Date(input.startAt);
+    if (isNaN(+start)) throw new Error("Pick a date and time");
+    const mins = Math.min(Math.max(Math.round(input.durationMin) || 30, 5), 480);
+    const end = new Date(+start + mins * 60_000);
+    const invite = input.invite && !!c.email;
+
+    const cal = await myGoogleCalendar(p.id);
+    const description = [
+      c.phone && `Phone: ${c.phone}`, c.email && `Email: ${c.email}`,
+      input.notes?.trim() && `\nNotes:\n${input.notes.trim()}`, "\nBooked from Ravenshaw CRM",
+    ].filter(Boolean).join("\n");
+    const body: Record<string, unknown> = {
+      summary: input.title.trim() || `Meeting with ${contactLabel(c) || "lead"}`,
+      description,
+      start: { dateTime: start.toISOString(), timeZone: "America/Toronto" },
+      end: { dateTime: end.toISOString(), timeZone: "America/Toronto" },
+      ...(invite ? { attendees: [{ email: c.email, displayName: contactLabel(c) || undefined }] } : {}),
+      ...(input.meet ? { conferenceData: { createRequest: { requestId: crypto.randomUUID(), conferenceSolutionKey: { type: "hangoutsMeet" } } } } : {}),
+    };
+    const qs = new URLSearchParams({ sendUpdates: invite ? "all" : "none", conferenceDataVersion: input.meet ? "1" : "0" });
+    const g = await gcal<GEvent>(cal.owner_id!, `/calendars/${encodeURIComponent(cal.google_calendar_id!)}/events?${qs}`, { method: "POST", body: JSON.stringify(body) });
+
+    const { data: row, error } = await createAdminClient().from("calendar_events")
+      .upsert({ ...fromGoogle(g, cal.id), contact_id: c.id, deal_id: input.dealId ?? null, reminders: [{ minutes: 10 }], created_by: p.id },
+        { onConflict: "calendar_id,external_source,external_id" })
+      .select("id").single();
+    if (error) throw new Error(error.message);
+
+    const { dealId } = await markBooked(c.id, { userId: p.id, dealId: input.dealId, appointmentAt: start.toISOString(), title: String(body.summary), via: "crm", eventId: row.id });
+    if (!input.dealId) await createAdminClient().from("calendar_events").update({ deal_id: dealId }).eq("id", row.id);
+    revalidateWarm();
+    revalidatePath("/calendar");
+    return { dealId, htmlLink: g.htmlLink ?? null, meetUrl: g.hangoutLink ?? null, invited: invite };
   });
 }

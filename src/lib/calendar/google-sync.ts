@@ -4,6 +4,7 @@ import {
   listEvents, listCalendarList, insertEvent, patchEvent, deleteEvent, gcal, type GEvent,
 } from "@/lib/integrations/google";
 import { integrations } from "@/lib/env";
+import { detectWarmBookings } from "@/lib/warm";
 import { GOOGLE_EVENT_COLORS } from "./shared";
 import type { CalendarEvent, CalendarRow } from "@/lib/types";
 
@@ -112,6 +113,11 @@ async function syncCalendar(userId: string, cal: CalendarRow) {
     const rows = live.slice(i, i + 200).map((g) => fromGoogle(g, cal.id));
     const { error } = await db.from("calendar_events").upsert(rows, { onConflict: "calendar_id,external_source,external_id" });
     if (error) throw new Error(error.message);
+  }
+  // A new event with a Warm lead → move them to Booked. Never let this break the sync.
+  if (live.length) {
+    try { await detectWarmBookings(cal.id, cal.owner_id ?? userId, live); }
+    catch (e) { console.error("detectWarmBookings", e); }
   }
   if (full) {
     // remove local google events in the synced window that Google no longer returns
