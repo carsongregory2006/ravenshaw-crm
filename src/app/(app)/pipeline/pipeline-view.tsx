@@ -7,7 +7,7 @@ import { format } from "date-fns";
 import {
   DndContext, DragOverlay, PointerSensor, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent, type DragStartEvent,
 } from "@dnd-kit/core";
-import { ArrowRight, CalendarClock, KanbanSquare, Phone, Plus, Search, StickyNote, X } from "lucide-react";
+import { ArrowRight, BellRing, CalendarClock, KanbanSquare, Phone, Plus, Search, StickyNote, X } from "lucide-react";
 import { Page, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/badge";
@@ -23,6 +23,7 @@ import type { PipelineStage } from "@/lib/types";
 export interface PipelineCard {
   id: string; name: string; stage_id: string; appointment_at: string | null; notes: string | null;
   amount_one_time: number; amount_recurring: number; updated_at: string; created_at: string;
+  follow_up_count?: number; next_follow_up?: string | null;
   contact: { id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null } | null;
 }
 
@@ -57,7 +58,8 @@ export function PipelineView({ cards: initial, stages }: { cards: PipelineCard[]
   const open = stages.filter((s) => !s.is_won && !s.is_lost);
   const won = stages.find((s) => s.is_won);
   const lost = stages.find((s) => s.is_lost);
-  const visible = showClosed ? stages : open;
+  // New / Contacted only show when someone is in them, so the board starts at Warm.
+  const visible = (showClosed ? stages : open).filter((s) => !["new", "contacted"].includes(s.key) || cards.some((c) => c.stage_id === s.id));
   const defaultStage = stages.find((s) => s.key === "booked")?.id ?? open[0]?.id ?? stages[0]?.id;
   const nextStage = (stageId: string) => {
     const i = open.findIndex((s) => s.id === stageId);
@@ -182,6 +184,17 @@ function CardBody({ card: c, next, onNext, onOpen, overlay }: { card: PipelineCa
           </button>
         )}
       </div>
+      {c.next_follow_up && (() => {
+        const d = new Date(c.next_follow_up);
+        const overdue = d.getTime() < new Date().setHours(0, 0, 0, 0);
+        const today = d.toDateString() === new Date().toDateString();
+        return (
+          <div className={cn("mt-1.5 flex items-center gap-1 text-xs", overdue ? "font-medium text-danger" : today ? "font-medium text-accent" : "text-fg-2")}>
+            <BellRing className="size-3" />Follow up {overdue ? "overdue" : today ? "today" : format(d, "EEE MMM d")}
+            {!!c.follow_up_count && <span className="text-fg-3">· {c.follow_up_count} done</span>}
+          </div>
+        );
+      })()}
       {appt && (
         <div className={cn("mt-1.5 flex items-center gap-1 text-xs", appt.soon && !appt.past ? "font-medium text-accent" : appt.past ? "text-fg-3" : "text-fg-2")}>
           <CalendarClock className="size-3" />{appt.text}

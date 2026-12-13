@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { ChevronDown, LogOut, PanelLeftClose, Search, Bell, User as UserIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import { NAV, SETTINGS_ITEM, matchPage, visiblePages, type NavItem } from "./nav";
 import { Avatar } from "@/components/ui/avatar";
@@ -11,6 +11,20 @@ import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/compo
 import { ThemeToggle } from "./theme-toggle";
 import { createClient } from "@/lib/supabase/client";
 import type { Profile } from "@/lib/types";
+import { followUpCountAction } from "@/lib/actions/pipeline";
+
+/** Warm people due for a follow-up today (badge on Pipeline). Refreshes on navigation and every 5 minutes. */
+function useFollowUpsDue(pathname: string) {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let alive = true;
+    const load = () => followUpCountAction().then((r) => { if (alive && r.ok) setN(r.data); }).catch(() => {});
+    load();
+    const t = setInterval(load, 5 * 60_000);
+    return () => { alive = false; clearInterval(t); };
+  }, [pathname]);
+  return n;
+}
 
 function NavLink({ item, active, badge }: { item: NavItem; active: boolean; badge?: number }) {
   return (
@@ -35,6 +49,7 @@ export function Sidebar({ profile, workspaceName, unread, onSearch, onNotificati
   const router = useRouter();
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const current = matchPage(pathname);
+  const followUpsDue = useFollowUpsDue(pathname);
   const isActive = (href: string) => pathname === href || pathname.startsWith(href + "/");
 
   if (collapsed) return null;
@@ -99,7 +114,7 @@ export function Sidebar({ profile, workspaceName, unread, onSearch, onNotificati
               >
                 {section.label}
               </button>
-              {!closed && <div className="space-y-px">{items.map((h) => <NavLink key={h.href} item={{ ...h, href: visiblePages(h, profile.role)[0].href }} active={current?.hub.href === h.href} />)}</div>}
+              {!closed && <div className="space-y-px">{items.map((h) => <NavLink key={h.href} item={{ ...h, href: visiblePages(h, profile.role)[0].href }} active={current?.hub.href === h.href} badge={h.href === "/pipeline" ? followUpsDue : undefined} />)}</div>}
             </div>
           );
         })}

@@ -9,6 +9,7 @@ import { chat, chatJson } from "@/lib/integrations/openrouter";
 import { logActivity } from "@/lib/activity";
 import { lastUsedLine, ourLines, resolveLine } from "@/lib/phone-lines";
 import { DISPOSITION_VALUES, dispositionLabel } from "@/lib/dispositions";
+import { ensureWarm, shouldWarm } from "@/lib/warm";
 import { fileContact, fileContactForOutcome } from "@/lib/folders";
 import { recycleForOutcome } from "@/lib/recycle";
 import { contactLabel, toE164 } from "@/lib/utils";
@@ -263,6 +264,14 @@ export async function updateCallAction(id: string, patch: {
       }
       // After the session-list update above, so a Recycled-list session re-queues the lead.
       if (outcomeChanged && call.contact_id && call.direction === "outbound") await recycleForOutcome(call.contact_id, patch.disposition!, call.user_id ?? uid);
+      // Warm stage: a real conversation (notes, Interested, Call back) goes into the pipeline with a follow-up.
+      if ((outcomeChanged || patch.notes) && call.contact_id && call.direction === "outbound") {
+        const disposition = patch.disposition ?? call.disposition;
+        const notes = patch.notes ?? call.notes;
+        if (shouldWarm(disposition, notes)) {
+          await ensureWarm(call.contact_id, { userId: call.user_id ?? uid, reason: disposition ? dispositionLabel(disposition) ?? "call" : "call notes", note: notes });
+        }
+      }
       if (outcomeChanged && patch.disposition === "bad_number" && call.contact_id) {
         await admin.from("contacts").update({ phone_bad: true, phone_bad_at: new Date().toISOString() }).eq("id", call.contact_id);
         await logActivity({ type: "system", contact_id: call.contact_id, actor_id: uid, title: "Phone number flagged as bad", metadata: { call_id: id } });

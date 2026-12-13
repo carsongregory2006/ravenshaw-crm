@@ -1,7 +1,7 @@
 import {
   LayoutDashboard, User, Building2, Target, BadgeCheck, Rocket, MessagesSquare, Calendar, CheckSquare,
   BarChart3, Landmark, Phone, Zap, Users, TrendingUp, Receipt, Wallet, Coins, Globe, Workflow, Settings, CalendarCheck, FolderKanban,
-  Megaphone, Archive, KanbanSquare, Trophy, LayoutTemplate, Filter, Bot, Gauge, Gift, Mail, type LucideIcon,
+  Megaphone, Archive, KanbanSquare, BellRing, Trophy, LayoutTemplate, Filter, Bot, Gauge, Gift, Mail, type LucideIcon,
 } from "lucide-react";
 import type { UserRole } from "@/lib/types";
 
@@ -41,6 +41,7 @@ export const NAV: NavSection[] = [
       ] }),
       hub({ href: "/pipeline", label: "Pipeline", icon: KanbanSquare, pages: [
         { href: "/pipeline", label: "Pipeline", icon: KanbanSquare },
+        { href: "/pipeline/follow-ups", label: "Follow-ups", icon: BellRing },
         { href: "/deals", label: "Deals", icon: Target },
       ] }),
       hub({ href: "/dialer", label: "Calling", icon: Zap, pages: [
