@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   ArrowLeftRight, Ban, Building2, CalendarCheck, CalendarClock, ChevronRight, Loader2, Mic, MicOff, Pause, Phone, PhoneOff, Play, Send, SkipForward, Square, Voicemail, Zap,
+  Flame,
 } from "lucide-react";
 import { Page, PageBody, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
@@ -24,6 +25,7 @@ import {
   createCallbackTaskAction, endSessionAction, leadHistoryAction, loadSessionAction, markDncAction, moveToFolderAction, sendTemplateAction,
   setSessionCallerAction, setSessionDelayAction, setSessionPositionAction, startSessionAction, voicemailUrlAction, type SessionLead,
 } from "@/lib/actions/dialer";
+import { addToWarmAction } from "@/lib/actions/pipeline";
 import { DISPOSITIONS, dispositionLabel } from "@/lib/dispositions";
 import { computeStats, fmtSecs, type CallLite, type DialStats } from "@/lib/dialer/stats";
 import { cn, fmtPhone, lineLabel, localLine, withTimeout } from "@/lib/utils";
@@ -308,6 +310,15 @@ export function SessionRunner({ id }: { id: string }) {
     setCountdown(session?.advance_delay_sec ?? 5);
     setStage("countdown");
   };
+  const [warming, setWarming] = useState(false);
+  const addWarm = async () => {
+    if (!lead) return;
+    setWarming(true);
+    const r = await addToWarmAction(lead.id, notes.trim() || null);
+    setWarming(false);
+    if (!r.ok) { toast.error(r.error); return; }
+    toast.success(r.data.added ? "Added to Warm — follow-up scheduled" : "Already in your pipeline");
+  };
   const sendTemplate = async () => {
     if (!lead || !templateId) return;
     setSending(true);
@@ -546,6 +557,13 @@ export function SessionRunner({ id }: { id: string }) {
                   )}
                   <Textarea value={notes} onChange={(e) => { setNotes(e.target.value); if (stage === "countdown") setPaused(true); }}
                     placeholder="Call notes (optional) — typing pauses the countdown" className="mt-3 min-h-16" />
+                  <div className="mt-1 flex items-center gap-2 text-[11px] text-fg-3">
+                    <Flame className="size-3 text-accent" />
+                    <span>Notes, Interested or Call back → added to Warm with a follow-up reminder.</span>
+                    <button onClick={addWarm} disabled={warming} className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium text-accent hover:bg-hover cursor-pointer disabled:opacity-50">
+                      <Flame className="size-3" /> Add to Warm
+                    </button>
+                  </div>
                   <div className="mt-2 flex items-center gap-1.5">
                     <Select value={templateId} onChange={(e) => setTemplateId(e.target.value)} className="h-8 flex-1 text-xs">
                       <option value="">Follow-up template…</option>

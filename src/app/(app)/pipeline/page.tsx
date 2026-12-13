@@ -10,9 +10,18 @@ export default async function PipelinePage() {
   const supabase = await createClient();
   const [{ data: deals }, { data: stages }] = await Promise.all([
     supabase.from("deals")
-      .select("id, name, stage_id, appointment_at, notes, amount_one_time, amount_recurring, updated_at, created_at, contact:contacts(id, first_name, last_name, email, phone)")
+      .select("id, name, stage_id, appointment_at, notes, amount_one_time, amount_recurring, updated_at, created_at, follow_up_count, contact:contacts(id, first_name, last_name, email, phone)")
       .order("appointment_at", { ascending: true, nullsFirst: false }).order("created_at", { ascending: false }).limit(3000),
     supabase.from("pipeline_stages").select("*").order("position"),
   ]);
-  return <PipelineView cards={(deals as unknown as PipelineCard[]) ?? []} stages={(stages as PipelineStage[]) ?? []} />;
+  // Next open reminder for each person (Warm follow-ups, dialer callbacks).
+  const cards = (deals as unknown as PipelineCard[]) ?? [];
+  const warm = (stages ?? []).find((s) => s.key === "warm")?.id;
+  const cids = cards.filter((c) => c.stage_id === warm && c.contact).map((c) => c.contact!.id);
+  const next = new Map<string, string>();
+  for (let i = 0; i < cids.length; i += 200) {
+    const { data } = await supabase.from("tasks").select("contact_id, due_at").in("contact_id", cids.slice(i, i + 200)).is("completed_at", null).not("due_at", "is", null).order("due_at");
+    for (const t of data ?? []) if (!next.has(t.contact_id)) next.set(t.contact_id, t.due_at);
+  }
+  return <PipelineView cards={cards.map((c) => ({ ...c, next_follow_up: c.contact ? next.get(c.contact.id) ?? null : null }))} stages={(stages as PipelineStage[]) ?? []} />;
 }
