@@ -33,7 +33,7 @@ import type { DialSession, Template } from "@/lib/types";
 import { ADVANCE_DELAYS, callingWindow, DEFAULT_DIALER_SETTINGS, saveAdvanceDelay, type DialerSettings } from "@/lib/dialer/settings";
 import { EditLeadDialog } from "./edit-lead";
 import { prettyKey } from "@/lib/csv-mapping";
-import { BookMeetingDialog } from "./book-meeting";
+import { GoogleBookDialog } from "@/components/pipeline/google-book-dialog";
 import { CallerBanner, CallerSelect, type CallerChoice } from "../../caller";
 
 type Stage = "ready" | "dialing" | "wrapup" | "callback" | "countdown" | "done" | "ended";
@@ -631,7 +631,7 @@ export function SessionRunner({ id }: { id: string }) {
       </PageBody>
 
       {booking && lead && (
-        <BookMeetingDialog lead={lead} from={fromFor(lead)} onClose={() => setBooking(false)} onBooked={onBooked} />
+        <GoogleBookDialog lead={lead} notes={notes || lead.notes} onClose={() => setBooking(false)} onBooked={onBooked} />
       )}
       {switchingList && (
         <SwitchListDialog currentListId={session.list_id} initialCaller={session.from_mode === "local" ? "local" : session.from_number ?? "local"}

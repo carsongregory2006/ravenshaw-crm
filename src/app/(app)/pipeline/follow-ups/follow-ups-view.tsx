@@ -12,6 +12,7 @@ import { Field, Input, Select, Textarea } from "@/components/ui/input";
 import { EmptyState } from "@/components/ui/misc";
 import { PromptDialog } from "@/components/records/dialogs";
 import { useDialer } from "@/components/comms/dialer";
+import { GoogleBookDialog } from "@/components/pipeline/google-book-dialog";
 import { closeWarmAction, logFollowUpAction, sendFollowUpTemplateAction, type FollowUpRow, type Inputs } from "@/lib/actions/pipeline";
 import { endOfTodayToronto, followUpIn, nextFollowUpAt } from "@/lib/warm-cadence";
 import { cn, contactLabel, fmtPhone, timeAgo } from "@/lib/utils";
@@ -33,6 +34,7 @@ export function FollowUpsView({ rows, today, week, templates }: { rows: FollowUp
   const router = useRouter();
   const [logging, setLogging] = React.useState<{ row: FollowUpRow; channel: "call" | "text" | "email" | "other" } | null>(null);
   const [losing, setLosing] = React.useState<FollowUpRow | null>(null);
+  const [booking, setBooking] = React.useState<FollowUpRow | null>(null);
 
   const eod = endOfTodayToronto().getTime();
   const startToday = new Date().setHours(0, 0, 0, 0);
@@ -47,10 +49,10 @@ export function FollowUpsView({ rows, today, week, templates }: { rows: FollowUp
   const dueNow = groups[0].rows.length + groups[1].rows.length;
   const rate = week.warmAdded ? Math.round((week.booked / week.warmAdded) * 100) : null;
 
-  const close = async (r: FollowUpRow, outcome: "booked" | "lost", reason?: string) => {
+  const close = async (r: FollowUpRow, outcome: "lost", reason?: string) => {
     const res = await closeWarmAction(r.id, outcome, reason);
     if (!res.ok) return toast.error(res.error);
-    toast.success(outcome === "booked" ? "Moved to Booked 🎉" : "Marked not interested");
+    toast.success("Marked not interested");
     router.refresh();
   };
 
@@ -85,7 +87,7 @@ export function FollowUpsView({ rows, today, week, templates }: { rows: FollowUp
                 <div className="divide-y divide-border-light rounded-lg border border-border">
                   {g.rows.map((r) => (
                     <Row key={r.id} row={r} group={g.key} templates={templates}
-                      onLog={(channel) => setLogging({ row: r, channel })} onBooked={() => close(r, "booked")} onLost={() => setLosing(r)} />
+                      onLog={(channel) => setLogging({ row: r, channel })} onBooked={() => setBooking(r)} onLost={() => setLosing(r)} />
                   ))}
                 </div>
               </section>
@@ -94,6 +96,11 @@ export function FollowUpsView({ rows, today, week, templates }: { rows: FollowUp
         )}
       </PageBody>
 
+      {booking && (
+        <GoogleBookDialog dealId={booking.id} notes={booking.last_note?.notes ?? booking.notes}
+          lead={{ id: booking.contact!.id, name: contactLabel(booking.contact!) || booking.name, email: booking.contact!.email, phone: booking.contact!.phone, company: booking.contact!.company?.name ?? null }}
+          onClose={() => { setBooking(null); router.refresh(); }} onBooked={() => router.refresh()} />
+      )}
       <LogDialog state={logging} onClose={() => setLogging(null)} onDone={() => { setLogging(null); router.refresh(); }} />
       <PromptDialog open={!!losing} onOpenChange={(o) => !o && setLosing(null)} title="Not interested" label="Why?"
         placeholder="Went with someone else, no budget, stopped replying…" confirmLabel="Mark not interested"
@@ -164,7 +171,7 @@ function Row({ row: r, group, templates, onLog, onBooked, onLost }: {
           <Button size="sm" icon={Send} disabled={!tpl} loading={sending} onClick={send} aria-label="Send template" />
         </div>
         <Button size="sm" variant="primary" icon={CheckCircle2} onClick={() => onLog("other")}>Log follow-up</Button>
-        <Button size="sm" variant="ghost" icon={CalendarCheck} onClick={onBooked} title="They booked a meeting">Booked</Button>
+        <Button size="sm" variant="ghost" icon={CalendarCheck} onClick={onBooked} disabled={!r.contact} title="Book a meeting in Google Calendar">Book</Button>
         <Button size="sm" variant="ghost" icon={X} onClick={onLost} title="Not interested">No</Button>
       </div>
     </div>

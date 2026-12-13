@@ -86,8 +86,10 @@ export interface GEvent {
   start: { dateTime?: string; date?: string; timeZone?: string };
   end: { dateTime?: string; date?: string; timeZone?: string };
   recurrence?: string[];
-  attendees?: { email: string; displayName?: string; responseStatus?: string }[];
+  attendees?: { email: string; displayName?: string; responseStatus?: string; self?: boolean; organizer?: boolean }[];
   colorId?: string;
+  created?: string;
+  htmlLink?: string;
 }
 
 export const listCalendarList = (userId: string) =>
