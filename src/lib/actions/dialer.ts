@@ -16,7 +16,8 @@ import { recordCalendlyBooking, type Invitee } from "@/lib/calendly-booking";
 import { getDialerSettings } from "@/lib/dialer-settings";
 import { withDefaults, type DialerSettings } from "@/lib/dialer/settings";
 import { callerIdHealth, leadHealth, type Health, type HealthCall } from "@/lib/dialer/health";
-import { contactLabel, toE164 } from "@/lib/utils";
+import { contactLabel, localLine, toE164 } from "@/lib/utils";
+import { normDomain } from "@/lib/lead-import";
 import type { Contact, ContactFolder, DialSession } from "@/lib/types";
 
 async function me() {
@@ -37,6 +38,12 @@ export interface LeadImportRow { full_name?: string; first_name?: string; last_n
 /** Drop blank values from CSV custom columns. */
 const cleanCustom = (c?: Record<string, string>) =>
   Object.fromEntries(Object.entries(c ?? {}).slice(0, 50).map(([k, v]) => [k, String(v).trim().slice(0, 2000)]).filter(([k, v]) => v && /^[a-z0-9_]{1,60}$/.test(k)));
+
+/** The website column of a CSV row, if any. */
+function siteOf(c?: Record<string, string>) {
+  const v = Object.entries(c ?? {}).find(([k]) => /^(website|web_site|url|site|domain)$/i.test(k))?.[1]?.trim();
+  return v && normDomain(v) ? (/^https?:\/\//i.test(v) ? v : `https://${v}`) : null;
+}
 
 /**
  * Import a CSV as a named lead list. Matches existing contacts by phone (no duplicates), creates the rest,
@@ -79,6 +86,17 @@ export async function importLeadListAction(input: { name: string; rows: LeadImpo
     for (const part of chunk(missing, 200)) {
       const { data } = await admin.from("companies").insert(part.map((name) => ({ name, owner_id: profile.id }))).select("id, name");
       for (const c of data ?? []) companyIds.set(c.name.toLowerCase(), c.id);
+    }
+
+    // Save each company's website from the CSV (website/url/site column) where the company has none yet.
+    const sites = new Map<string, string>();
+    for (const row of rows) {
+      const id = row.company ? companyIds.get(row.company.trim().toLowerCase()) : null;
+      const site = siteOf(row.custom);
+      if (id && site && !sites.has(id)) sites.set(id, site);
+    }
+    for (const part of chunk([...sites.entries()], 25)) {
+      await Promise.all(part.map(([id, site]) => admin.from("companies").update({ website: site, domain: normDomain(site) }).eq("id", id).is("website", null)));
     }
 
     const { data: list, error: listErr } = await admin.from("lead_lists").insert({ name: input.name.trim(), source: "csv", created_by: profile.id }).select("id").single();
@@ -272,10 +290,19 @@ export async function startSessionAction(input: {
 
     // Drop anyone who became undialable since the list was built.
     const dialable = new Set<string>();
+    const fits = new Map<string, number>();
     for (const part of chunk(ids, 300)) {
       const { data } = await sb.from("contacts").select("id, phone, do_not_contact, phone_bad").in("id", part);
-      for (const c of data ?? []) if (!undialable(c)) dialable.add(c.id);
+      for (const c of data ?? []) {
+        if (undialable(c)) continue;
+        dialable.add(c.id);
+        const l = localLine(c.phone, lines, null);
+        if (l) fits.set(l, (fits.get(l) ?? 0) + 1);
+      }
     }
+    // Local presence: leads we can't match by area code fall back to the line that fits most of this list.
+    const listLine = [...fits.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+    const fromNumber = input.fromMode === "local" ? listLine ?? from : from;
     ids = ids.filter((id) => dialable.has(id));
     if (!ids.length) throw new Error(input.onlyPending ? "No uncalled leads left in this list — reset it or untick “Only leads not called yet”" : "No dialable leads");
 
@@ -288,7 +315,7 @@ export async function startSessionAction(input: {
     }
 
     const { data: session, error } = await admin.from("dial_sessions").insert({
-      user_id: profile.id, list_id: listId, name: listName, from_mode: input.fromMode, from_number: from,
+      user_id: profile.id, list_id: listId, name: listName, from_mode: input.fromMode, from_number: fromNumber,
       queue: ids, position: 0, conversation_threshold_sec: Math.max(5, Math.round(input.thresholdSec || 30)),
       advance_delay_sec: Math.min(30, Math.max(0, Math.round(input.advanceDelaySec ?? 5))), voicemail_drop_id: input.voicemailDropId || null,
     }).select("id").single();
@@ -303,6 +330,8 @@ export interface SessionLead {
   phone: string | null;
   email: string | null;
   company: string | null;
+  /** Company website, if saved on the company. */
+  website?: string | null;
   title: string | null;
   status: string;
   notes: string | null;
@@ -338,12 +367,12 @@ export async function loadSessionAction(id: string) {
     const admin = createAdminClient();
     const leads = new Map<string, SessionLead>();
     for (const part of chunk(s.queue, 300)) {
-      const { data } = await admin.from("contacts").select("id, first_name, last_name, email, phone, title, status, do_not_contact, phone_bad, sms_opt_out, folder_id, custom_fields, company:companies(name)").in("id", part);
-      const rows = (data ?? []) as unknown as (Contact & { company: { name: string } | null })[];
+      const { data } = await admin.from("contacts").select("id, first_name, last_name, email, phone, title, status, do_not_contact, phone_bad, sms_opt_out, folder_id, custom_fields, company:companies(name, website)").in("id", part);
+      const rows = (data ?? []) as unknown as (Contact & { company: { name: string; website: string | null } | null })[];
       const health = await healthFor(rows);
       for (const c of rows) {
         leads.set(c.id, {
-          id: c.id, name: contactLabel(c) || "Unnamed", phone: c.phone, email: c.email, company: c.company?.name ?? null, title: c.title, status: c.status,
+          id: c.id, name: contactLabel(c) || "Unnamed", phone: c.phone, email: c.email, company: c.company?.name ?? null, website: c.company?.website ?? null, title: c.title, status: c.status,
           notes: null, doNotContact: c.do_not_contact, phoneBad: c.phone_bad, smsOptOut: c.sms_opt_out, lastOutcome: null, lastCalledAt: null,
           folderId: c.folder_id, health: health.get(c.id)!,
           details: Object.fromEntries(Object.entries(c.custom_fields ?? {}).map(([k, v]) => [k, v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v).trim()]).filter(([, v]) => v)),
@@ -582,6 +611,30 @@ export async function createCallbackTaskAction(input: { contactId: string; dueAt
     });
     if (error) throw new Error(error.message);
     await logActivity({ type: "task", contact_id: input.contactId, actor_id: profile.id, title: `Call back scheduled for ${due.toLocaleString("en-CA", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Toronto" })}`, metadata: { call_id: input.callId ?? null } });
+    return null;
+  });
+}
+
+/** A task for this lead, made from the dialer. */
+export async function createLeadTaskAction(input: { contactId: string; title: string; dueAt: string | null; priority: "low" | "medium" | "high" | "urgent"; note?: string | null }) {
+  return safe(async () => {
+    const profile = await me();
+    const title = input.title.trim();
+    if (!title) throw new Error("Give the task a title");
+    const due = input.dueAt ? new Date(input.dueAt) : null;
+    if (due && isNaN(due.getTime())) throw new Error("Pick a valid due date");
+    const sb = await createClient();
+    const { data: c } = await sb.from("contacts").select("id").eq("id", input.contactId).maybeSingle();
+    if (!c) throw new Error("Contact not found");
+    const { data: deal } = await sb.from("deals").select("id, stage:pipeline_stages(is_won, is_lost)").eq("contact_id", input.contactId).order("created_at", { ascending: false }).limit(5);
+    const open = (deal ?? []).find((d) => { const st = d.stage as unknown as { is_won: boolean; is_lost: boolean } | null; return st && !st.is_won && !st.is_lost; });
+    const { error } = await sb.from("tasks").insert({
+      title: title.slice(0, 300), description: input.note?.trim() || null, due_at: due?.toISOString() ?? null, priority: input.priority,
+      assignee_id: profile.id, created_by: profile.id, contact_id: input.contactId, deal_id: open?.id ?? null,
+    });
+    if (error) throw new Error(error.message);
+    await logActivity({ type: "task", contact_id: input.contactId, actor_id: profile.id, title: `Task: ${title}`, body: due ? `Due ${due.toLocaleString("en-CA", { dateStyle: "medium", timeStyle: "short", timeZone: "America/Toronto" })}` : null });
+    revalidatePath("/tasks");
     return null;
   });
 }
