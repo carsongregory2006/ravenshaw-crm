@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   ArrowLeftRight, Ban, Building2, CalendarCheck, CalendarClock, ChevronRight, Loader2, Mic, MicOff, Pause, Phone, PhoneOff, Play, Send, SkipForward, Square, Voicemail, Zap,
-  Flame,
+  Flame, Globe, ListTodo, Search,
 } from "lucide-react";
 import { Page, PageBody, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
@@ -22,7 +22,7 @@ import { useCallerIdHealth, useFolders } from "../../folders";
 import { createClient } from "@/lib/supabase/client";
 import { phoneLinesAction, updateCallAction } from "@/lib/actions/comms";
 import {
-  createCallbackTaskAction, endSessionAction, leadHistoryAction, loadSessionAction, markDncAction, moveToFolderAction, sendTemplateAction,
+  createCallbackTaskAction, createLeadTaskAction, endSessionAction, leadHistoryAction, loadSessionAction, markDncAction, moveToFolderAction, sendTemplateAction,
   setSessionCallerAction, setSessionDelayAction, setSessionPositionAction, startSessionAction, voicemailUrlAction, type SessionLead,
 } from "@/lib/actions/dialer";
 import { addToWarmAction } from "@/lib/actions/pipeline";
@@ -34,7 +34,8 @@ import { ADVANCE_DELAYS, callingWindow, DEFAULT_DIALER_SETTINGS, saveAdvanceDela
 import { EditLeadDialog } from "./edit-lead";
 import { prettyKey } from "@/lib/csv-mapping";
 import { GoogleBookDialog } from "@/components/pipeline/google-book-dialog";
-import { CallerBanner, CallerSelect, type CallerChoice } from "../../caller";
+import { leadLinks, shortUrl } from "@/lib/lead-links";
+import { CallerBanner, CallerSelect, LineMix, useListPhones, type CallerChoice } from "../../caller";
 
 type Stage = "ready" | "dialing" | "wrapup" | "callback" | "countdown" | "done" | "ended";
 type History = { health: SessionLead["health"]; folderId: string | null; calls: { id: string; direction: string; started_at: string; duration_sec: number | null; status: string; disposition: string | null; notes: string | null }[]; activities: { id: string; type: string; title: string; body: string | null; created_at: string }[] };
@@ -66,6 +67,7 @@ export function SessionRunner({ id }: { id: string }) {
   const [held, setHeld] = useState(0);
   const [editing, setEditing] = useState(false);
   const [booking, setBooking] = useState(false);
+  const [tasking, setTasking] = useState(false);
 
   const [pos, setPos] = useState(0);
   const [stage, setStage] = useState<Stage>("ready");
@@ -287,6 +289,10 @@ export function SessionRunner({ id }: { id: string }) {
     toast.success(`${lead.name} marked Do Not Contact`);
     if (stage === "dialing" || stage === "wrapup") pickOutcome("not_interested");
   };
+  const openTask = () => {
+    if (stage === "countdown") setPaused(true);
+    setTasking(true);
+  };
   const openBooking = () => {
     if (stage === "countdown") setPaused(true);
     setBooking(true);
@@ -384,7 +390,7 @@ export function SessionRunner({ id }: { id: string }) {
   // ── Keyboard: 1–6 outcomes, S skip, P pause, D DNC, E end, Enter = start / next now ──
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e: KeyboardEvent) => {
-    if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey || stage === "ended" || confirmEnd || booking || editing || switchingList) return;
+    if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey || stage === "ended" || confirmEnd || booking || tasking || editing || switchingList) return;
     const k = e.key.toLowerCase();
     const i = Number(k) - 1;
     if (i >= 0 && i < KEY_OUTCOMES.length) { e.preventDefault(); pickOutcome(KEY_OUTCOMES[i]); }
@@ -392,6 +398,7 @@ export function SessionRunner({ id }: { id: string }) {
     else if (k === "p") { e.preventDefault(); if (paused) resume(); else togglePause(); }
     else if (k === "d") { e.preventDefault(); dnc(); }
     else if (k === "b" && lead) { e.preventDefault(); openBooking(); }
+    else if (k === "t" && lead) { e.preventDefault(); openTask(); }
     else if (k === "e") { e.preventDefault(); setConfirmEnd(true); }
     else if (k === "enter") {
       if (stage === "ready" && lead) { e.preventDefault(); resume(); }
@@ -428,33 +435,36 @@ export function SessionRunner({ id }: { id: string }) {
     );
   }
 
+  const outcomeChosen = lastOutcome ?? p.meta?.disposition ?? p.wrapup?.disposition;
+  const nextLead = leads[pos + 1];
+  const links = lead ? leadLinks(lead) : null;
+
   return (
     <Page>
       <PageHeader icon={Zap} title={session.name ?? "Dialing session"} actions={<>
         <StatusLine />
-        <span className="mx-2 h-4 w-px bg-border" />
-        <label className="flex items-center gap-1.5 text-xs text-fg-3" title="Time between calls after you pick an outcome">
+        <span className="mx-1 h-4 w-px bg-border" />
+        <label className="hidden items-center gap-1.5 text-xs text-fg-3 lg:flex" title="Time between calls after you pick an outcome">
           Next call
-          <Select value={session.advance_delay_sec} onChange={(e) => changeDelay(Number(e.target.value))} className="h-8 w-auto text-xs">
+          <Select value={session.advance_delay_sec} onChange={(e) => changeDelay(Number(e.target.value))} className="h-7 w-auto text-xs">
             {!ADVANCE_DELAYS.some((d) => d.value === session.advance_delay_sec) && <option value={session.advance_delay_sec}>{session.advance_delay_sec} sec</option>}
             {ADVANCE_DELAYS.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
           </Select>
         </label>
-        <Button size="sm" icon={paused ? Play : Pause} onClick={paused ? resume : togglePause}>{paused ? "Resume" : "Pause"} <Kbd>P</Kbd></Button>
-        <Button size="sm" icon={SkipForward} onClick={skip} disabled={live || stage === "done"}>Skip <Kbd>S</Kbd></Button>
+        <Button size="sm" icon={paused ? Play : Pause} onClick={paused ? resume : togglePause}>{paused ? "Resume" : "Pause"}</Button>
+        <Button size="sm" icon={SkipForward} onClick={skip} disabled={live || stage === "done"}>Skip</Button>
         <Button size="sm" icon={ArrowLeftRight} onClick={() => setSwitchingList(true)} disabled={live} title={live ? "Hang up first" : "Dial a different lead list"}>Switch list</Button>
-        <Button size="sm" variant="danger" icon={Square} onClick={() => setConfirmEnd(true)}>End session <Kbd>E</Kbd></Button>
+        <Button size="sm" variant="danger" icon={Square} onClick={() => setConfirmEnd(true)}>End</Button>
       </>}>
         <Tag>{Math.min(pos + 1, leads.length)} / {leads.length}</Tag>
       </PageHeader>
-      <PageBody className="p-4">
-        <div className="mb-3 grid grid-cols-3 gap-2 sm:grid-cols-6">
-          {[
+      <PageBody className="flex flex-col gap-2 p-3 md:overflow-hidden">
+        {/* Session stats, one line */}
+        <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-fg-3">
+          {([
             ["Dials", liveStats.dials], ["Connects", liveStats.connects], ["Conversations", liveStats.conversations],
-            ["Talk time", fmtSecs(liveStats.talkSec)], ["Booked", liveStats.appointments], ["Session", fmtSecs(liveStats.durationSec)],
-          ].map(([k, v]) => (
-            <div key={k} className="rounded-lg border border-border px-3 py-2"><div className="text-[11px] text-fg-3">{k}</div><div className="text-base font-semibold tabular-nums">{v}</div></div>
-          ))}
+            ["Talk", fmtSecs(liveStats.talkSec)], ["Booked", liveStats.appointments], ["Session", fmtSecs(liveStats.durationSec)],
+          ] as const).map(([k, v]) => <span key={k}>{k} <b className="font-semibold tabular-nums text-fg">{v}</b></span>)}
         </div>
 
         {stage === "done" || !lead ? (
@@ -463,128 +473,57 @@ export function SessionRunner({ id }: { id: string }) {
               action={<Button variant="primary" loading={ending} onClick={end}>End session &amp; see summary</Button>} />
           </Card>
         ) : (
-          <div className="grid gap-4 lg:grid-cols-[1fr_300px]">
-            <div className="space-y-4">
-              {/* Lead card */}
+          <div className="grid min-h-0 flex-1 gap-3 md:grid-rows-[minmax(0,1fr)] md:grid-cols-[minmax(0,1fr)_minmax(320px,380px)] xl:grid-cols-[minmax(0,1fr)_380px_220px]">
+            {/* ── Left: who you're calling ── */}
+            <div className="min-h-0 space-y-3 md:overflow-y-auto md:pr-1">
               <Card>
-                <div className="flex items-start gap-3">
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Link href={`/contacts/${lead.id}`} target="_blank" className="text-lg font-semibold hover:underline">{lead.name}</Link>
-                      <Button size="xs" variant="ghost" onClick={() => setEditing(true)}>Edit</Button>
-                      <Tag className="capitalize">{lead.status}</Tag>
-                      {lead.doNotContact && <Tag color="red">DNC</Tag>}
-                      {lead.phoneBad && <Tag color="red">Bad number</Tag>}
-                      {lead.lastOutcome && <Tag color="purple">Last: {dispositionLabel(lead.lastOutcome)}</Tag>}
-                      <HealthMeter health={lead.health} label className="ml-1" />
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-fg-2">
-                      {(lead.company || lead.title) && <span className="inline-flex items-center gap-1"><Building2 className="size-3.5 text-fg-3" />{[lead.title, lead.company].filter(Boolean).join(" · ")}</span>}
-                      <span className="inline-flex items-center gap-1 tabular-nums"><Phone className="size-3.5 text-fg-3" />{fmtPhone(lead.phone)}</span>
-                      {lead.email && <span className="text-fg-3">{lead.email}</span>}
-                    </div>
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-fg-3">
-                      Calling from
-                      <CallerSelect value={session.from_mode === "local" ? "local" : session.from_number ?? "local"} onChange={changeCaller}
-                        lines={lines} defaultLine={defaultLine} healthOf={(l) => lineHealth.find((h) => h.line === l)?.score} className="h-7 w-auto text-xs" />
-                      {from && <span className="font-medium text-fg">{session.from_mode === "local" ? `→ ${lineLabel(from)} for this lead` : ""}</span>}
-                      {from && <HealthMeter health={lineHealth.find((h) => h.line === from)} />}
-                      {live && <span className="text-fg-4">(changes apply from the next call)</span>}
-                    </div>
-                    <div className="mt-2 flex items-center gap-1.5 text-xs text-fg-3">
-                      Folder
-                      <Select value={lead.folderId ?? folders.find((f) => f.system_key === "new")?.id ?? ""} className="h-7 w-auto text-xs"
-                        onChange={async (e) => {
-                          const id = e.target.value;
-                          const r = await moveToFolderAction([lead.id], id);
-                          if (!r.ok) return toast.error(r.error);
-                          setLeads((ls) => ls.map((x) => (x.id === lead.id ? { ...x, folderId: id } : x)));
-                          reloadFolders();
-                        }}>
-                        {folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
-                      </Select>
-                    </div>
-                    {(() => {
-                      const w = callingWindow(lead.phone, settings.callingHours);
-                      return <div className={cn("mt-1 text-xs", w.allowed ? "text-fg-3" : "text-warning")}>Their time: {w.localTime} ({w.city}){!w.allowed && ` — outside calling hours ${w.window}`}</div>;
-                    })()}
-                    {lead.notes && <p className="mt-2 whitespace-pre-wrap rounded-md bg-bg-2 px-2 py-1.5 text-[13px] text-fg-2">{lead.notes}</p>}
-                    <LeadDetails details={lead.details} />
-                  </div>
-                  <CallStatus stage={stage} paused={paused} countdown={countdown} />
+                <div className="flex flex-wrap items-center gap-2">
+                  <Link href={`/contacts/${lead.id}`} target="_blank" className="text-lg font-semibold leading-tight hover:underline">{lead.name}</Link>
+                  <Button size="xs" variant="ghost" onClick={() => setEditing(true)}>Edit</Button>
+                  <Tag className="capitalize">{lead.status}</Tag>
+                  {lead.doNotContact && <Tag color="red">DNC</Tag>}
+                  {lead.phoneBad && <Tag color="red">Bad number</Tag>}
+                  {lead.lastOutcome && <Tag color="purple">Last: {dispositionLabel(lead.lastOutcome)}</Tag>}
+                  <HealthMeter health={lead.health} label className="ml-1" />
                 </div>
-
-                {/* Call controls while live */}
-                {live && (
-                  <div className="mt-3 flex items-center gap-2 border-t border-border-light pt-3">
-                    <span className="text-[13px] text-fg-2">
-                      {p.phase === "active" || p.phase === "held" ? fmtDuration(Math.round((p.now - (p.meta?.answeredAt ?? p.now)) / 1000)) : p.phase === "ringing" ? "Ringing…" : "Connecting…"}
-                    </span>
-                    <Button size="sm" icon={p.muted ? MicOff : Mic} onClick={p.toggleMute} disabled={p.phase !== "active" && p.phase !== "held"}>{p.muted ? "Unmute" : "Mute"}</Button>
-                    {vm?.url && <Button size="sm" icon={Voicemail} disabled={p.phase !== "active"} onClick={() => pickOutcome("voicemail")} title="Play your recorded voicemail into the call, then hang up">Drop VM “{vm.name}”</Button>}
-                    <Button size="sm" variant="danger" icon={PhoneOff} className="ml-auto" onClick={p.hangup}>Hang up</Button>
-                  </div>
-                )}
-
-                {/* Outcomes */}
-                <div className="mt-3 border-t border-border-light pt-3">
-                  <div className="mb-1.5 flex items-center justify-between text-xs text-fg-3">
-                    <span>{stage === "wrapup" ? "Call ended — pick an outcome" : live ? "Outcome (ends the call)" : "Outcome"}</span>
-                    <button onClick={openBooking} className="ml-auto mr-2 inline-flex items-center gap-1 rounded px-1 font-medium text-accent hover:bg-hover cursor-pointer"><CalendarCheck className="size-3" /> Book meeting <Kbd>B</Kbd></button>
-                    <button onClick={dnc} className="inline-flex items-center gap-1 rounded px-1 hover:bg-hover hover:text-danger cursor-pointer"><Ban className="size-3" /> Do Not Contact <Kbd>D</Kbd></button>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                    {DISPOSITIONS.map((d, i) => {
-                      const chosen = (lastOutcome ?? p.meta?.disposition ?? p.wrapup?.disposition) === d.value && stage !== "ready";
-                      return (
-                        <button key={d.value} onClick={() => pickOutcome(d.value)} disabled={stage === "ready"}
-                          className={cn("flex h-9 items-center justify-between rounded-md border px-2.5 text-[13px] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
-                            chosen ? (d.value === "bad_number" ? "border-danger bg-danger text-white" : "border-fg bg-fg text-bg") : "border-border bg-bg-2 hover:bg-hover")}>
-                          <span>{d.value === "voicemail" && vm?.url && live ? "Drop VM & hang up" : d.label}</span>
-                          <Kbd>{i + 1}</Kbd>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {stage === "callback" && (
-                    <div className="mt-3 flex flex-wrap items-end gap-2 rounded-md bg-bg-2 p-2">
-                      <label className="text-xs text-fg-3">Call back at
-                        <Input type="datetime-local" value={callbackAt} onChange={(e) => setCallbackAt(e.target.value)} className="mt-1 w-auto" />
-                      </label>
-                      <Button variant="primary" icon={CalendarClock} onClick={saveCallback}>Create task &amp; continue</Button>
-                      <Button variant="ghost" onClick={() => { setCountdown(session.advance_delay_sec); setStage("countdown"); }}>No task</Button>
-                    </div>
-                  )}
-                  <Textarea value={notes} onChange={(e) => { setNotes(e.target.value); if (stage === "countdown") setPaused(true); }}
-                    placeholder="Call notes (optional) — typing pauses the countdown" className="mt-3 min-h-16" />
-                  <div className="mt-1 flex items-center gap-2 text-[11px] text-fg-3">
-                    <Flame className="size-3 text-accent" />
-                    <span>Notes, Interested or Call back → added to Warm with a follow-up reminder.</span>
-                    <button onClick={addWarm} disabled={warming} className="ml-auto inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium text-accent hover:bg-hover cursor-pointer disabled:opacity-50">
-                      <Flame className="size-3" /> Add to Warm
-                    </button>
-                  </div>
-                  <div className="mt-2 flex items-center gap-1.5">
-                    <Select value={templateId} onChange={(e) => setTemplateId(e.target.value)} className="h-8 flex-1 text-xs">
-                      <option value="">Follow-up template…</option>
-                      {templates.filter((t) => t.channel === "email" ? !!lead.email : !!lead.phone && !lead.smsOptOut).map((t) => <option key={t.id} value={t.id}>{t.channel === "sms" ? "SMS" : "Email"} · {t.name}</option>)}
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px] text-fg-2">
+                  {(lead.company || lead.title) && <span className="inline-flex items-center gap-1"><Building2 className="size-3.5 text-fg-3" />{[lead.title, lead.company].filter(Boolean).join(" · ")}</span>}
+                  <span className="inline-flex items-center gap-1 tabular-nums"><Phone className="size-3.5 text-fg-3" />{fmtPhone(lead.phone)}</span>
+                  {lead.email && <span className="text-fg-3">{lead.email}</span>}
+                  {links?.website && <a href={links.website} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline"><Globe className="size-3.5" />{shortUrl(links.website).slice(0, 40)}</a>}
+                  {links?.google && <a href={links.google} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline"><Search className="size-3.5" />{links.googleIsListing ? "Google listing" : "Google"}</a>}
+                </div>
+                {(() => {
+                  const w = callingWindow(lead.phone, settings.callingHours);
+                  return <div className={cn("mt-1 text-xs", w.allowed ? "text-fg-3" : "text-warning")}>Their time: {w.localTime} ({w.city}){!w.allowed && ` — outside calling hours ${w.window}`}</div>;
+                })()}
+                <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-fg-3">
+                  <span className="inline-flex items-center gap-1.5">
+                    From
+                    <CallerSelect value={session.from_mode === "local" ? "local" : session.from_number ?? "local"} onChange={changeCaller}
+                      lines={lines} defaultLine={defaultLine} healthOf={(l) => lineHealth.find((h) => h.line === l)?.score} className="h-7 w-auto max-w-56 text-xs" />
+                    {from && <span className="font-medium text-fg">{session.from_mode === "local" ? `→ ${lineLabel(from)}` : ""}</span>}
+                    {from && <HealthMeter health={lineHealth.find((h) => h.line === from)} />}
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    Folder
+                    <Select value={lead.folderId ?? folders.find((f) => f.system_key === "new")?.id ?? ""} className="h-7 w-auto text-xs"
+                      onChange={async (e) => {
+                        const fid = e.target.value;
+                        const r = await moveToFolderAction([lead.id], fid);
+                        if (!r.ok) return toast.error(r.error);
+                        setLeads((ls) => ls.map((x) => (x.id === lead.id ? { ...x, folderId: fid } : x)));
+                        reloadFolders();
+                      }}>
+                      {folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
                     </Select>
-                    <Button size="sm" icon={Send} loading={sending} disabled={!templateId} onClick={sendTemplate}>Send</Button>
-                  </div>
-                  {stage === "ready" && waitMsg && <p className="mt-3 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-[13px] text-fg">{waitMsg}</p>}
-                  {stage === "ready" && (<>
-                    <CallerBanner className="mt-3" choice={from ?? (session.from_mode === "local" ? "local" : session.from_number ?? "local")} defaultLine={defaultLine} />
-                    <Button variant="primary" icon={Phone} className="mt-2 w-full bg-success hover:bg-success hover:opacity-90" onClick={resume}>
-                      {calls.length ? "Resume dialing" : "Start dialing"}{from ? ` from ${fmtPhone(from)}` : ""} <Kbd>Enter</Kbd>
-                    </Button>
-                  </>)}
-                  {stage === "countdown" && (
-                    <Button className="mt-3 w-full" icon={ChevronRight} onClick={() => goTo(pos + 1)}>Next lead now <Kbd>Enter</Kbd></Button>
-                  )}
+                  </span>
+                  {live && <span className="text-fg-4">(number changes apply from the next call)</span>}
                 </div>
+                {lead.notes && <p className="mt-2 whitespace-pre-wrap rounded-md bg-bg-2 px-2 py-1.5 text-[13px] text-fg-2">{lead.notes}</p>}
+                <LeadDetails details={lead.details} />
               </Card>
 
-              {/* History */}
               <Card title="History">
                 {!history ? <Spinner /> : !history.calls.length && !history.activities.length ? <p className="text-xs text-fg-3">No previous calls or activity.</p> : (
                   <ul className="space-y-1.5 text-[13px]">
@@ -607,28 +546,106 @@ export function SessionRunner({ id }: { id: string }) {
               </Card>
             </div>
 
-            {/* Queue */}
-            <Card title="Up next" padded={false}>
-              <ul>
-                {leads.slice(pos + 1, pos + 8).map((l, i) => (
-                  <li key={l.id} className="flex items-center gap-2 border-b border-border-light px-3 py-2 text-[13px] last:border-0">
+            {/* ── Middle: the call. Main button always at the top. ── */}
+            <div className="flex min-h-0 flex-col rounded-lg border border-border bg-bg">
+              <div className="shrink-0 space-y-2 border-b border-border-light p-3">
+                <div className="flex items-center gap-2 text-xs text-fg-3">
+                  <CallStatus stage={stage} paused={paused} countdown={countdown} />
+                  {live && <span className="tabular-nums text-fg-2">
+                    {p.phase === "active" || p.phase === "held" ? fmtDuration(Math.round((p.now - (p.meta?.answeredAt ?? p.now)) / 1000)) : p.phase === "ringing" ? "Ringing…" : "Connecting…"}
+                  </span>}
+                  {stage === "wrapup" && <span>Call ended — pick an outcome</span>}
+                  {nextLead && <span className="ml-auto truncate xl:hidden" title="Next lead">Next: <b className="font-medium text-fg-2">{nextLead.name}</b></span>}
+                </div>
+                {live && (
+                  <div className="flex items-center gap-1.5">
+                    <Button size="sm" icon={p.muted ? MicOff : Mic} onClick={p.toggleMute} disabled={p.phase !== "active" && p.phase !== "held"}>{p.muted ? "Unmute" : "Mute"}</Button>
+                    {vm?.url && <Button size="sm" icon={Voicemail} disabled={p.phase !== "active"} onClick={() => pickOutcome("voicemail")} title={`Play “${vm.name}” into the call, then hang up`}>Drop VM</Button>}
+                    <Button variant="danger" icon={PhoneOff} className="ml-auto" onClick={p.hangup}>Hang up</Button>
+                  </div>
+                )}
+                {stage === "ready" && (<>
+                  {waitMsg && <p className="rounded-md border border-warning/40 bg-warning/10 px-2.5 py-2 text-[13px] text-fg">{waitMsg}</p>}
+                  <Button variant="primary" icon={Phone} className="w-full bg-success hover:bg-success hover:opacity-90" onClick={resume}>
+                    {calls.length ? "Resume dialing" : "Start dialing"}{from ? ` from ${fmtPhone(from)}` : ""} <Kbd>Enter</Kbd>
+                  </Button>
+                </>)}
+                {stage === "countdown" && (
+                  <Button variant="primary" className="w-full" icon={ChevronRight} onClick={() => goTo(pos + 1)}>Dial next lead now <Kbd>Enter</Kbd></Button>
+                )}
+                {stage === "callback" && (
+                  <div className="flex flex-wrap items-end gap-2 rounded-md bg-bg-2 p-2">
+                    <label className="text-xs text-fg-3">Call back at
+                      <Input type="datetime-local" value={callbackAt} onChange={(e) => setCallbackAt(e.target.value)} className="mt-1 h-8 w-auto" />
+                    </label>
+                    <Button size="sm" variant="primary" icon={CalendarClock} onClick={saveCallback}>Create task &amp; continue</Button>
+                    <Button size="sm" variant="ghost" onClick={() => { setCountdown(session.advance_delay_sec); setStage("countdown"); }}>No task</Button>
+                  </div>
+                )}
+              </div>
+
+              <div className="min-h-0 flex-1 space-y-2.5 p-3 md:overflow-y-auto">
+                <div className="grid grid-cols-2 gap-1.5">
+                  {DISPOSITIONS.map((d, i) => {
+                    const chosen = outcomeChosen === d.value && stage !== "ready";
+                    return (
+                      <button key={d.value} onClick={() => pickOutcome(d.value)} disabled={stage === "ready"}
+                        className={cn("flex h-8 items-center justify-between rounded-md border px-2.5 text-[13px] cursor-pointer disabled:cursor-not-allowed disabled:opacity-40",
+                          chosen ? (d.value === "bad_number" ? "border-danger bg-danger text-white" : "border-fg bg-fg text-bg") : "border-border bg-bg-2 hover:bg-hover")}>
+                        <span className="truncate">{d.value === "voicemail" && vm?.url && live ? "Drop VM & hang up" : d.label}</span>
+                        <Kbd>{i + 1}</Kbd>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <Button size="sm" icon={CalendarCheck} onClick={openBooking} title="Book a meeting in Google Calendar">Book <Kbd>B</Kbd></Button>
+                  <Button size="sm" icon={ListTodo} onClick={openTask} title="Create a task for this lead">Task <Kbd>T</Kbd></Button>
+                  <Button size="sm" icon={Ban} onClick={dnc} className="hover:text-danger" title="Do Not Contact">DNC <Kbd>D</Kbd></Button>
+                </div>
+                <Textarea value={notes} onChange={(e) => { setNotes(e.target.value); if (stage === "countdown") setPaused(true); }}
+                  placeholder="Call notes — typing pauses the countdown" className="min-h-16" />
+                <div className="flex items-center gap-2 text-[11px] text-fg-3">
+                  <Flame className="size-3 shrink-0 text-accent" />
+                  <span>Notes, Interested or Call back → Warm with a follow-up.</span>
+                  <button onClick={addWarm} disabled={warming} className="ml-auto inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-medium text-accent hover:bg-hover cursor-pointer disabled:opacity-50">
+                    <Flame className="size-3" /> Add to Warm
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Select value={templateId} onChange={(e) => setTemplateId(e.target.value)} className="h-8 min-w-0 flex-1 text-xs">
+                    <option value="">Follow-up template…</option>
+                    {templates.filter((t) => t.channel === "email" ? !!lead.email : !!lead.phone && !lead.smsOptOut).map((t) => <option key={t.id} value={t.id}>{t.channel === "sms" ? "SMS" : "Email"} · {t.name}</option>)}
+                  </Select>
+                  <Button size="sm" icon={Send} loading={sending} disabled={!templateId} onClick={sendTemplate}>Send</Button>
+                </div>
+              </div>
+            </div>
+
+            {/* ── Right: queue (wide screens) ── */}
+            <div className="hidden min-h-0 flex-col rounded-lg border border-border xl:flex">
+              <div className="shrink-0 border-b border-border-light px-3 py-2 text-xs font-medium">Up next</div>
+              <ul className="min-h-0 flex-1 overflow-y-auto">
+                {leads.slice(pos + 1, pos + 15).map((l, i) => (
+                  <li key={l.id} className="flex items-center gap-2 border-b border-border-light px-3 py-1.5 text-[13px] last:border-0">
                     <span className="w-5 text-xs text-fg-4 tabular-nums">{pos + i + 2}</span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5"><span className="truncate font-medium">{l.name}</span><HealthMeter health={l.health} /></div>
                       <div className="truncate text-xs text-fg-3">{[l.company, fmtPhone(l.phone)].filter(Boolean).join(" · ")}</div>
                     </div>
-                    {l.lastOutcome && <Tag className="shrink-0">{dispositionLabel(l.lastOutcome)}</Tag>}
                   </li>
                 ))}
                 {pos + 1 >= leads.length && <li className="px-3 py-3 text-xs text-fg-3">This is the last lead.</li>}
               </ul>
-              <div className="border-t border-border-light px-3 py-2 text-[11px] leading-relaxed text-fg-4">
-                Keys: <Kbd>1</Kbd>–<Kbd>6</Kbd> outcome · <Kbd>B</Kbd> book · <Kbd>S</Kbd> skip · <Kbd>P</Kbd> pause · <Kbd>D</Kbd> DNC · <Kbd>E</Kbd> end · <Kbd>Enter</Kbd> start/next
+              <div className="shrink-0 border-t border-border-light px-3 py-2 text-[11px] leading-relaxed text-fg-4">
+                <Kbd>1</Kbd>–<Kbd>6</Kbd> outcome · <Kbd>B</Kbd> book · <Kbd>T</Kbd> task · <Kbd>S</Kbd> skip · <Kbd>P</Kbd> pause · <Kbd>D</Kbd> DNC · <Kbd>E</Kbd> end · <Kbd>Enter</Kbd> start/next
               </div>
-            </Card>
+            </div>
           </div>
         )}
       </PageBody>
+
+      {tasking && lead && <TaskDialog lead={lead} note={notes} onClose={() => setTasking(false)} />}
 
       {booking && lead && (
         <GoogleBookDialog lead={lead} notes={notes || lead.notes} onClose={() => setBooking(false)} onBooked={onBooked} />
@@ -666,7 +683,7 @@ function asUrl(v: string): string | null {
 
 /** Everything else from the lead list CSV, so you know who you're calling. */
 function LeadDetails({ details }: { details: Record<string, string> }) {
-  const entries = Object.entries(details ?? {});
+  const entries = Object.entries(details ?? {}).filter(([k]) => !/^(website|web_site|url|site|google_listing|google_business_url|place_id)$/i.test(k));
   if (!entries.length) return null;
   return (
     <div className="mt-2 rounded-md border border-border-light px-2.5 py-2">
@@ -697,6 +714,7 @@ function SwitchListDialog({ currentListId, initialCaller, lines, defaultLine, on
   const [lists, setLists] = useState<{ id: string; name: string }[] | null>(null);
   const [listId, setListId] = useState("");
   const [caller, setCaller] = useState<CallerChoice>(initialCaller);
+  const phones = useListPhones(listId || null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     createClient().from("lead_lists").select("id, name").is("archived_at", null).order("created_at", { ascending: false })
@@ -711,7 +729,7 @@ function SwitchListDialog({ currentListId, initialCaller, lines, defaultLine, on
       <div className="space-y-3">
         <label className="block text-xs text-fg-3">Lead list
           {!lists ? <div className="py-2"><Spinner /></div> : (
-            <Select autoFocus value={listId} onChange={(e) => setListId(e.target.value)} className="mt-1">
+            <Select autoFocus value={listId} onChange={(e) => { setListId(e.target.value); setCaller("local"); }} className="mt-1">
               <option value="">Pick a list…</option>
               {lists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
             </Select>
@@ -721,6 +739,47 @@ function SwitchListDialog({ currentListId, initialCaller, lines, defaultLine, on
           <CallerSelect value={caller} onChange={setCaller} lines={lines} defaultLine={defaultLine} className="mt-1" />
         </label>
         <CallerBanner choice={caller} defaultLine={defaultLine} />
+        {caller === "local" && <LineMix phones={phones} lines={lines} defaultLine={defaultLine} className="px-1" />}
+      </div>
+    </Dialog>
+  );
+}
+
+/** Make any task for this lead without leaving the dialer. */
+function TaskDialog({ lead, note, onClose }: { lead: SessionLead; note: string; onClose: () => void }) {
+  const [title, setTitle] = useState(`Follow up with ${lead.company || lead.name}`);
+  const [due, setDue] = useState(tomorrowAt10());
+  const [priority, setPriority] = useState<"low" | "medium" | "high" | "urgent">("medium");
+  const [desc, setDesc] = useState(note);
+  const [saving, setSaving] = useState(false);
+  const save = async () => {
+    setSaving(true);
+    const r = await createLeadTaskAction({ contactId: lead.id, title, dueAt: due ? new Date(due).toISOString() : null, priority, note: desc });
+    setSaving(false);
+    if (!r.ok) return toast.error(r.error);
+    toast.success("Task created");
+    onClose();
+  };
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()} size="sm" title={`Task for ${lead.name}`}
+      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" icon={ListTodo} loading={saving} onClick={save}>Create task</Button></>}>
+      <div className="space-y-3">
+        <label className="block text-xs text-fg-3">What
+          <Input autoFocus value={title} onChange={(e) => setTitle(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") save(); }} className="mt-1" />
+        </label>
+        <div className="grid grid-cols-[1fr_auto] gap-2">
+          <label className="block text-xs text-fg-3">Due
+            <Input type="datetime-local" value={due} onChange={(e) => setDue(e.target.value)} className="mt-1" />
+          </label>
+          <label className="block text-xs text-fg-3">Priority
+            <Select value={priority} onChange={(e) => setPriority(e.target.value as typeof priority)} className="mt-1">
+              <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="urgent">Urgent</option>
+            </Select>
+          </label>
+        </div>
+        <label className="block text-xs text-fg-3">Notes
+          <Textarea value={desc} onChange={(e) => setDesc(e.target.value)} rows={3} className="mt-1" />
+        </label>
       </div>
     </Dialog>
   );

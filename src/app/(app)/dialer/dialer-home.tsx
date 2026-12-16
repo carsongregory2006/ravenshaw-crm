@@ -3,7 +3,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
-import { Archive, BarChart3, FileUp, ListPlus, Pencil, Play, RotateCcw, Users, Zap } from "lucide-react";
+import { Archive, BarChart3, FileUp, Globe, ListPlus, Pencil, Play, RotateCcw, Search, Users, Zap } from "lucide-react";
+import { leadLinks } from "@/lib/lead-links";
 import { Page, PageBody, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
 import { Card, EmptyState, Spinner } from "@/components/ui/misc";
@@ -24,7 +25,7 @@ import { ContactsListDialog, LeadImportDialog, isCsv } from "./lead-import";
 import { VoicemailManager } from "./voicemails";
 import { CallerIdHealthCard, FoldersCard, useCallerIdHealth, useFolders } from "./folders";
 import { DialerSettingsPanel } from "./dialer-settings";
-import { CallerBanner, CallerSelect } from "./caller";
+import { CallerBanner, CallerSelect, LineMix, useListPhones } from "./caller";
 
 type Counts = { total: number; pending: number; waiting: number; called: number; skipped: number };
 type ListRow = LeadList & Counts;
@@ -63,6 +64,9 @@ export function DialerHome() {
   // Session setup
   const [listId, setListId] = useState("");
   const [from, setFrom] = useState<string>("local");
+  // Picking a list goes back to local presence, so every lead gets the line closest to them.
+  useEffect(() => { setFrom("local"); }, [listId]);
+  const listPhones = useListPhones(listId);
   const [voicemailId, setVoicemailId] = useState("");
   const [onlyPending, setOnlyPending] = useState(true);
   const [threshold, setThreshold] = useState(30);
@@ -193,6 +197,7 @@ export function DialerHome() {
                   <CallerSelect value={from} onChange={setFrom} lines={lines} defaultLine={defaultLine} healthOf={healthOf} />
                 </Field>
                 <CallerBanner choice={from} defaultLine={defaultLine} />
+                {from === "local" && <LineMix phones={listPhones} lines={lines} defaultLine={defaultLine} className="px-1" />}
                 <Field label="Voicemail drop" hint="Plays when you press Left VM (key 2) during a call.">
                   <Select value={voicemailId} onChange={(e) => setVoicemailId(e.target.value)}>
                     <option value="">None (just log the outcome)</option>
@@ -286,6 +291,7 @@ export function DialerHome() {
               <CallerSelect value={from} onChange={setFrom} lines={lines} defaultLine={defaultLine} healthOf={healthOf} />
             </Field>
             <CallerBanner choice={from} defaultLine={defaultLine} />
+            {from === "local" && confirm.listId === listId && <LineMix phones={listPhones} lines={lines} defaultLine={defaultLine} className="px-1" />}
           </div>
         </Dialog>
       )}
@@ -376,7 +382,7 @@ function RenameDialog({ list, onClose, onSaved }: { list: ListRow; onClose: () =
   );
 }
 
-interface ItemRow { contact_id: string; status: string; last_outcome: string | null; last_called_at: string | null; notes: string | null; added_at: string | null; created_at: string; available_at: string | null; attempts: number; contact: { first_name: string | null; last_name: string | null; email: string | null; phone: string | null; title: string | null; do_not_contact: boolean; phone_bad: boolean; custom_fields: Record<string, unknown> | null; company: { name: string } | null } | null }
+interface ItemRow { contact_id: string; status: string; last_outcome: string | null; last_called_at: string | null; notes: string | null; added_at: string | null; created_at: string; available_at: string | null; attempts: number; contact: { first_name: string | null; last_name: string | null; email: string | null; phone: string | null; title: string | null; do_not_contact: boolean; phone_bad: boolean; custom_fields: Record<string, unknown> | null; company: { name: string; website: string | null } | null } | null }
 
 const cell = (v: unknown) => (v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v).trim());
 const th = "sticky top-0 z-10 whitespace-nowrap border-b border-r border-border bg-bg-2 px-2 py-1.5 text-left font-medium last:border-r-0";
@@ -392,7 +398,7 @@ function LeadSheet({ list, onStart, starting, height = "60vh" }: { list: ListRow
     setLoading(true);
     setSel(new Set());
     createClient().from("lead_list_items")
-      .select("contact_id, status, last_outcome, last_called_at, notes, added_at, created_at, available_at, attempts, contact:contacts(first_name, last_name, email, phone, title, do_not_contact, phone_bad, custom_fields, company:companies(name))")
+      .select("contact_id, status, last_outcome, last_called_at, notes, added_at, created_at, available_at, attempts, contact:contacts(first_name, last_name, email, phone, title, do_not_contact, phone_bad, custom_fields, company:companies(name, website))")
       .eq("list_id", list.id).order("position").limit(5000)
       .then(({ data }) => { setItems((data as unknown as ItemRow[]) ?? []); setLoading(false); });
   }, [list.id, list.total, list.called, list.skipped]);
@@ -459,7 +465,7 @@ function LeadSheet({ list, onStart, starting, height = "60vh" }: { list: ListRow
                 <th className={cn(th, "w-8")}><Checkbox checked={shown.some(dialable) && shown.filter(dialable).every((i) => sel.has(i.contact_id))}
                   onChange={(e) => setSel(e.target.checked ? new Set(shown.filter(dialable).map((i) => i.contact_id)) : new Set())} /></th>
                 <th className={cn(th, "w-10 text-right")}>#</th>
-                <th className={th}>Name</th><th className={th}>Phone</th>
+                <th className={th}>Name</th><th className={th}>Phone</th><th className={th}>Links</th>
                 {has.company && <th className={th}>Company</th>}{has.title && <th className={th}>Title</th>}{has.email && <th className={th}>Email</th>}
                 {extra.map((k) => <th key={k} className={cn(th, "capitalize")}>{k.replace(/_/g, " ")}</th>)}
                 <th className={th}>Status</th><th className={th}>Last outcome</th><th className={th}>Last called</th>
@@ -477,6 +483,7 @@ function LeadSheet({ list, onStart, starting, height = "60vh" }: { list: ListRow
                     <td className={cn(td, "text-right tabular-nums text-fg-4")}>{rowNum.get(i.contact_id)}</td>
                     <td className={td}><Link href={`/contacts/${i.contact_id}`} className="font-medium hover:underline">{contactLabel(c ?? {}) || "Unnamed"}</Link></td>
                     <td className={cn(td, "tabular-nums")}>{fmtPhone(c?.phone)}{c?.phone_bad && <Tag className="ml-1" color="red">Bad</Tag>}{c?.do_not_contact && <Tag className="ml-1" color="red">DNC</Tag>}</td>
+                    <td className={td}><LeadLinks c={c} /></td>
                     {has.company && <td className={td} title={c?.company?.name ?? ""}>{c?.company?.name}</td>}
                     {has.title && <td className={td} title={c?.title ?? ""}>{c?.title}</td>}
                     {has.email && <td className={td} title={c?.email ?? ""}>{c?.email}</td>}
@@ -497,6 +504,18 @@ function LeadSheet({ list, onStart, starting, height = "60vh" }: { list: ListRow
         </div>
       )}
     </div>
+  );
+}
+
+/** Website + Google links for a lead row (Google search when there's no saved listing). */
+function LeadLinks({ c }: { c: ItemRow["contact"] }) {
+  if (!c) return null;
+  const l = leadLinks({ website: c.company?.website, company: c.company?.name, name: contactLabel(c), details: c.custom_fields });
+  return (
+    <span className="inline-flex items-center gap-2">
+      {l.website && <a href={l.website} target="_blank" rel="noreferrer" title={l.website} className="text-accent hover:opacity-80"><Globe className="size-3.5" /></a>}
+      {l.google && <a href={l.google} target="_blank" rel="noreferrer" title={l.googleIsListing ? "Google listing" : "Search Google"} className="text-accent hover:opacity-80"><Search className="size-3.5" /></a>}
+    </span>
   );
 }
 
