@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { format } from "date-fns";
-import { BellRing, CalendarCheck, CheckCircle2, Flame, MessageSquare, Phone, Send, X } from "lucide-react";
+import { BellRing, CalendarCheck, CheckCircle2, Flame, Globe, MessageSquare, Phone, Search, Send, X } from "lucide-react";
+import { moveDealStage } from "@/lib/actions/crm";
+import { leadLinks, shortUrl } from "@/lib/lead-links";
 import { Page, PageBody, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -30,8 +32,18 @@ function dueLabel(iso: string) {
   return format(d, "EEE MMM d");
 }
 
-export function FollowUpsView({ rows, today, week, templates }: { rows: FollowUpRow[]; today: Inputs; week: Inputs; templates: Template[] }) {
+type Section = { id: string; key: string; name: string };
+
+export function FollowUpsView({ rows: allRows, today, week, templates, sections }: { rows: FollowUpRow[]; today: Inputs; week: Inputs; templates: Template[]; sections: Section[] }) {
   const router = useRouter();
+  const [section, setSection] = React.useState<string>("all");
+  const rows = section === "all" ? allRows : allRows.filter((r) => r.stage_id === section);
+  const move = async (r: FollowUpRow, stageId: string) => {
+    const res = await moveDealStage(r.id, stageId);
+    if (!res.ok) return toast.error(res.error);
+    toast.success(`Moved to ${sections.find((s) => s.id === stageId)?.name ?? "section"}`);
+    router.refresh();
+  };
   const [logging, setLogging] = React.useState<{ row: FollowUpRow; channel: "call" | "text" | "email" | "other" } | null>(null);
   const [losing, setLosing] = React.useState<FollowUpRow | null>(null);
   const [booking, setBooking] = React.useState<FollowUpRow | null>(null);
@@ -59,7 +71,7 @@ export function FollowUpsView({ rows, today, week, templates }: { rows: FollowUp
   return (
     <Page>
       <PageHeader icon={BellRing} title="Follow-ups">
-        <span className="text-xs text-fg-3">{rows.length} warm · <b className={dueNow ? "text-accent" : "text-fg"}>{dueNow} due today</b></span>
+        <span className="text-xs text-fg-3">{allRows.length} warm · <b className={dueNow ? "text-accent" : "text-fg"}>{dueNow} due today</b></span>
       </PageHeader>
       <PageBody>
         <div className="grid grid-cols-2 gap-2 border-b border-border p-3 sm:grid-cols-4 lg:grid-cols-7">
@@ -75,7 +87,21 @@ export function FollowUpsView({ rows, today, week, templates }: { rows: FollowUp
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center gap-1 border-b border-border px-3 py-2">
+          {[{ id: "all", name: "All warm" }, ...sections].map((s) => {
+            const n = s.id === "all" ? allRows.length : allRows.filter((r) => r.stage_id === s.id).length;
+            return (
+              <button key={s.id} onClick={() => setSection(s.id)}
+                className={cn("h-7 rounded-md px-2.5 text-xs cursor-pointer", section === s.id ? "bg-active font-medium text-fg" : "text-fg-3 hover:bg-hover")}>
+                {s.name} <span className="tabular-nums text-fg-4">{n}</span>
+              </button>
+            );
+          })}
+          <span className="ml-auto text-[11px] text-fg-4">Move people between sections with the dropdown on each row.</span>
+        </div>
+
         {!rows.length ? (
+          section !== "all" ? <p className="p-6 text-center text-xs text-fg-3">Nobody in this section.</p> :
           <EmptyState icon={Flame} title="Nobody warm yet" description="People you write call notes on, or mark Interested / Call back in the dialer, land here with a follow-up reminder." />
         ) : (
           <div className="space-y-5 p-3">
@@ -86,7 +112,7 @@ export function FollowUpsView({ rows, today, week, templates }: { rows: FollowUp
                 </h2>
                 <div className="divide-y divide-border-light rounded-lg border border-border">
                   {g.rows.map((r) => (
-                    <Row key={r.id} row={r} group={g.key} templates={templates}
+                    <Row key={r.id} row={r} group={g.key} templates={templates} sections={sections} onMove={(id) => move(r, id)}
                       onLog={(channel) => setLogging({ row: r, channel })} onBooked={() => setBooking(r)} onLost={() => setLosing(r)} />
                   ))}
                 </div>
@@ -118,8 +144,8 @@ function Stat({ label, t, w, highlight }: { label: string; t: number; w: number;
   );
 }
 
-function Row({ row: r, group, templates, onLog, onBooked, onLost }: {
-  row: FollowUpRow; group: string; templates: Template[]; onLog: (c: "call" | "text" | "email" | "other") => void; onBooked: () => void; onLost: () => void;
+function Row({ row: r, group, templates, sections, onMove, onLog, onBooked, onLost }: {
+  row: FollowUpRow; group: string; templates: Template[]; sections: Section[]; onMove: (stageId: string) => void; onLog: (c: "call" | "text" | "email" | "other") => void; onBooked: () => void; onLost: () => void;
 }) {
   const router = useRouter();
   const dialer = useDialer();
@@ -127,6 +153,7 @@ function Row({ row: r, group, templates, onLog, onBooked, onLost }: {
   const [sending, setSending] = React.useState(false);
   const c = r.contact;
   const person = contactLabel(c) || r.name;
+  const links = leadLinks({ website: c?.company?.website, company: c?.company?.name, name: person });
   const usable = templates.filter((t) => (t.channel === "email" ? !!c?.email : !!c?.phone && !c?.sms_opt_out));
 
   const call = async () => {
@@ -149,8 +176,10 @@ function Row({ row: r, group, templates, onLog, onBooked, onLost }: {
     <div className="flex flex-col gap-2 p-3 lg:flex-row lg:items-start">
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-          {c ? <Link href={`/contacts/${c.id}`} className="font-medium hover:underline">{person}</Link> : <span className="font-medium">{person}</span>}
+          {c ? <Link href={`/contacts/${c.id}`} target="_blank" className="font-medium hover:underline" title="Open their profile">{person}</Link> : <span className="font-medium">{person}</span>}
           {c?.company?.name && <span className="text-xs text-fg-2">{c.company.name}</span>}
+          {links.website && <a href={links.website} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-xs text-accent hover:underline"><Globe className="size-3" />{shortUrl(links.website).slice(0, 30)}</a>}
+          {links.google && <a href={links.google} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-xs text-accent hover:underline"><Search className="size-3" />Google</a>}
           {r.next?.due_at && <span className={cn("rounded px-1.5 py-0.5 text-[11px] font-medium", group === "overdue" ? "bg-danger/10 text-danger" : group === "today" ? "bg-accent-soft text-accent" : "bg-bg-2 text-fg-2")}>{dueLabel(r.next.due_at)}</span>}
           <span className="text-[11px] text-fg-3">{r.follow_up_count} follow-up{r.follow_up_count === 1 ? "" : "s"}{r.last_touch_at ? ` · last ${timeAgo(r.last_touch_at)}` : r.warm_at ? ` · warm ${timeAgo(r.warm_at)}` : ""}</span>
         </div>
@@ -162,6 +191,9 @@ function Row({ row: r, group, templates, onLog, onBooked, onLost }: {
         )}
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
+        <Select aria-label="Section" value={r.stage_id} onChange={(e) => onMove(e.target.value)} className="h-7 w-auto text-xs" title="Which warm section they're in">
+          {sections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+        </Select>
         <Button size="sm" icon={Phone} disabled={!c?.phone} onClick={call}>Call</Button>
         <div className="flex items-center gap-1">
           <Select value={tpl} onChange={(e) => setTpl(e.target.value)} className="h-7 w-40 text-xs">
