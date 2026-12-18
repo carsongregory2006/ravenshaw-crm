@@ -7,7 +7,8 @@ import { format } from "date-fns";
 import {
   DndContext, DragOverlay, PointerSensor, useDraggable, useDroppable, useSensor, useSensors, type DragEndEvent, type DragStartEvent,
 } from "@dnd-kit/core";
-import { ArrowRight, BellRing, CalendarClock, KanbanSquare, Phone, Plus, Search, StickyNote, X } from "lucide-react";
+import { ArrowRight, BellRing, CalendarClock, Globe, KanbanSquare, Phone, Plus, Search, StickyNote, UserRound, X } from "lucide-react";
+import { leadLinks, shortUrl } from "@/lib/lead-links";
 import { Page, PageHeader } from "@/components/ui/page";
 import { Button } from "@/components/ui/button";
 import { Tag } from "@/components/ui/badge";
@@ -24,7 +25,8 @@ export interface PipelineCard {
   id: string; name: string; stage_id: string; appointment_at: string | null; notes: string | null;
   amount_one_time: number; amount_recurring: number; updated_at: string; created_at: string;
   follow_up_count?: number; next_follow_up?: string | null;
-  contact: { id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null } | null;
+  contact: { id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null;
+    custom_fields?: Record<string, unknown> | null; company?: { name: string; website: string | null } | null } | null;
 }
 
 const DOT: Record<string, string> = {
@@ -174,7 +176,10 @@ function CardBody({ card: c, next, onNext, onOpen, overlay }: { card: PipelineCa
       className={cn("group cursor-pointer rounded-md border border-border bg-bg p-2.5 text-[13px] shadow-sm hover:border-border-strong", overlay && "rotate-2 shadow-lg")}>
       <div className="flex items-start gap-1.5">
         <div className="min-w-0 flex-1">
-          <div className="truncate font-medium">{person}</div>
+          {c.contact
+            ? <Link href={`/contacts/${c.contact.id}`} target="_blank" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}
+                className="block truncate font-medium hover:text-accent hover:underline" title="Open their profile">{person}</Link>
+            : <div className="truncate font-medium">{person}</div>}
           {business && <div className="truncate text-xs text-fg-2">{business}</div>}
         </div>
         {onNext && next && (
@@ -290,7 +295,6 @@ function EditDialog({ card, stages, onClose, onMove, onSaved }: { card: Pipeline
     <Dialog open onOpenChange={(o) => !o && onClose()} title={person} description={card.name !== person ? card.name : undefined}
       footer={<>
         <span className="mr-auto flex gap-2 text-xs">
-          {card.contact && <Link href={`/contacts/${card.contact.id}`} className="text-fg-2 hover:underline">Open person</Link>}
           <Link href={`/deals/${card.id}`} className="text-fg-2 hover:underline">Open deal (pricing, contract)</Link>
         </span>
         <Button onClick={onClose}>Cancel</Button><Button variant="primary" loading={saving} onClick={save}>Save</Button>
@@ -307,6 +311,16 @@ function EditDialog({ card, stages, onClose, onMove, onSaved }: { card: Pipeline
             ))}
           </div>
         </div>
+        {card.contact && (() => {
+          const l = leadLinks({ website: card.contact.company?.website, company: card.contact.company?.name, name: person, details: card.contact.custom_fields });
+          return (
+            <div className="flex flex-wrap items-center gap-2">
+              <Link href={`/contacts/${card.contact.id}`} target="_blank"><Button size="sm" variant="primary" icon={UserRound}>Open profile</Button></Link>
+              {l.website && <a href={l.website} target="_blank" rel="noreferrer"><Button size="sm" icon={Globe}>{shortUrl(l.website).slice(0, 32)}</Button></a>}
+              {l.google && <a href={l.google} target="_blank" rel="noreferrer"><Button size="sm" icon={Search}>{l.googleIsListing ? "Google listing" : "Google"}</Button></a>}
+            </div>
+          );
+        })()}
         {(card.contact?.phone || card.contact?.email) && (
           <div className="flex flex-wrap gap-3 text-[13px]">
             {card.contact?.phone && <a href={`tel:${card.contact.phone}`} className="flex items-center gap-1 hover:underline"><Phone className="size-3.5" />{fmtPhone(card.contact.phone)}</a>}

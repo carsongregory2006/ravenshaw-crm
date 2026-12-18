@@ -19,6 +19,11 @@ export async function stages(db: Db = createAdminClient()) {
   stageCache = { at: Date.now(), stages: (data ?? []) as Stage[] };
   return stageCache.stages;
 }
+/** The Warm sections: new warm leads, ones to follow up later, and older ones. You move people between them. */
+export const WARM_KEYS = ["warm", "warm_later", "warm_old"] as const;
+export async function warmStageIds(db?: Db) {
+  return (await stages(db)).filter((s) => (WARM_KEYS as readonly string[]).includes(s.key)).map((s) => s.id);
+}
 export async function stageId(key: string, db?: Db) {
   const s = (await stages(db)).find((x) => x.key === key);
   if (!s) throw new Error(`Pipeline stage "${key}" is missing`);
@@ -153,9 +158,9 @@ export async function detectWarmBookings(calendarId: string, ownerId: string | n
   if (!fresh.length) return 0;
 
   const db = createAdminClient();
-  const warm = await stageId("warm", db);
+  const warm = await warmStageIds(db);
   const { data: deals } = await db.from("deals")
-    .select("id, contact:contacts(id, first_name, last_name, email, company:companies(name))").eq("stage_id", warm).limit(2000);
+    .select("id, contact:contacts(id, first_name, last_name, email, company:companies(name))").in("stage_id", warm).limit(2000);
   type C = { id: string; first_name: string | null; last_name: string | null; email: string | null; company: { name: string } | null };
   const leads = (deals ?? []).map((d) => ({ dealId: d.id as string, c: d.contact as unknown as C | null })).filter((x) => x.c) as { dealId: string; c: C }[];
   if (!leads.length) return 0;

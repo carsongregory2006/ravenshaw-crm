@@ -4,7 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { safe } from "@/lib/actions/util";
 import { createContact, createDeal, moveDealStage } from "@/lib/actions/crm";
 import { sendTemplateAction } from "@/lib/actions/dialer";
-import { ensureWarm, markBooked, stageId } from "@/lib/warm";
+import { ensureWarm, markBooked, stageId, warmStageIds } from "@/lib/warm";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { gcal, type GEvent } from "@/lib/integrations/google";
 import { fromGoogle } from "@/lib/calendar/google-sync";
@@ -163,8 +163,8 @@ export async function closeWarmAction(dealId: string, outcome: "booked" | "lost"
 }
 
 export interface FollowUpRow {
-  id: string; name: string; warm_at: string | null; follow_up_count: number; last_touch_at: string | null; notes: string | null;
-  contact: { id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null; sms_opt_out: boolean; company: { name: string } | null } | null;
+  id: string; name: string; stage_id: string; warm_at: string | null; follow_up_count: number; last_touch_at: string | null; notes: string | null;
+  contact: { id: string; first_name: string | null; last_name: string | null; email: string | null; phone: string | null; sms_opt_out: boolean; company: { name: string; website: string | null } | null } | null;
   next: { id: string; title: string; due_at: string | null; description: string | null } | null;
   last_note: { notes: string; started_at: string } | null;
 }
@@ -175,10 +175,10 @@ export async function followUpsAction() {
   return safe(async () => {
     const p = await me();
     const sb = await createClient();
-    const warm = await stageId("warm");
+    const warm = await warmStageIds();
     const { data: deals, error } = await sb.from("deals")
-      .select("id, name, warm_at, follow_up_count, last_touch_at, notes, contact:contacts(id, first_name, last_name, email, phone, sms_opt_out, company:companies(name))")
-      .eq("stage_id", warm).limit(1000);
+      .select("id, name, stage_id, warm_at, follow_up_count, last_touch_at, notes, contact:contacts(id, first_name, last_name, email, phone, sms_opt_out, company:companies(name, website))")
+      .in("stage_id", warm).limit(1000);
     if (error) throw new Error(error.message);
     const rows = (deals ?? []) as unknown as Omit<FollowUpRow, "next" | "last_note">[];
     const cids = rows.map((r) => r.contact?.id).filter(Boolean) as string[];
@@ -226,7 +226,7 @@ export async function followUpCountAction() {
   return safe(async () => {
     await me();
     const sb = await createClient();
-    const { data: deals } = await sb.from("deals").select("contact_id").eq("stage_id", await stageId("warm")).not("contact_id", "is", null).limit(1000);
+    const { data: deals } = await sb.from("deals").select("contact_id").in("stage_id", await warmStageIds()).not("contact_id", "is", null).limit(1000);
     const cids = [...new Set((deals ?? []).map((d) => d.contact_id as string))];
     if (!cids.length) return 0;
     const due = new Set<string>();
